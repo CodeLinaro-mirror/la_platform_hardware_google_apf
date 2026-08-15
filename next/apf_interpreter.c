@@ -221,7 +221,8 @@ typedef enum {
  *    are pre-filled by the interpreter with values that may be useful for
  *    programs:
  *      #0 to #6 are zero initialized.
- *      Slot #7  is reserved for internal state bitmask (currently always 0).
+ *      Slot #7  is reserved for internal state bitmask:
+ *               bit 0 (1): APF_INTERNAL_STATE_SUSPENDED
  *      Slot #8  is initialized with apf version (on APF >4).
  *      Slot #9  this is slot #15 with greater resolution (1/16384ths of a second)
  *      Slot #10 starts at zero, implicitly used as tx buffer output pointer.
@@ -263,12 +264,14 @@ typedef enum {
 
 // Number of temporary memory slots, see ldm/stm instructions.
 #define MEMORY_ITEMS 16
+// Bitmask flags for slot #7 (internal_state):
+#define APF_INTERNAL_STATE_SUSPENDED 1
 // Upon program execution, some temporary memory slots are prefilled:
 
 typedef union {
   struct {
     u32 pad[7];               // 0..6
-    u32 internal_state;       // 7:  Internal state bitmask (currently always 0).
+    u32 internal_state;       // 7:  Internal state bitmask (see APF_INTERNAL_STATE_*).
     u32 apf_version;          // 8:  Initialized with apf_version()
     u32 filter_age_16384ths;  // 9:  Age since filter installed in 1/16384 seconds.
     u32 tx_buf_offset;        // 10: Offset in tx_buf where next byte will be written
@@ -766,6 +769,8 @@ struct apf_state {
     u8 pad[2];
     u8 ram[];
 };
+
+APF_STATIC_ASSERT(!(offsetof(struct apf_state, ram) % sizeof(u32)));
 
 typedef struct {
     // Note: the following 4 fields take up exactly 8 bytes.
@@ -1585,71 +1590,6 @@ static int do_apf_run(apf_context *ctx) {
     return EXCEPTION;
 }
 
-static int apf_runner(struct apf_fw_ctx *ctx, u32 *const program, const u32 program_len,
-                      const u32 ram_len, const u8 *const packet,
-                      const u32 packet_len, const u32 filter_age_16384ths) {
-    // Due to direct 32-bit read/write access to counters at end of ram
-    // APFv6 interpreter requires program & ram_len to be 4 byte aligned.
-    if (3 & (uintptr_t)program) return EXCEPTION;
-    if (3 & ram_len) return EXCEPTION;
-    if (ram_len < 1024) return EXCEPTION; // due to JBSPTR
-
-    // We rely on ram_len + 65536 not overflowing, so require ram_len < 2GiB
-    // Similarly LDDW/STDW have special meaning for negative ram offsets.
-    // We also don't want garbage like program_len == 0xFFFFFFFF
-    if ((program_len | ram_len) >> 31) return EXCEPTION;
-
-    {
-        apf_context apf_ctx = {
-            .ptr_size = (u8)sizeof(void*),
-            .caller_ctx = ctx,
-            .program = (u8*)program,
-            .program_len = program_len,
-            .ram_len = ram_len,
-            .packet = packet,
-            .packet_len = packet_len,
-            .mem.named = {
-                .program_size = program_len,
-                .ram_len = ram_len,
-                .packet_size = packet_len,
-                .apf_version = APF_VERSION,
-                .filter_age = filter_age_16384ths >> 14,
-                .filter_age_16384ths = filter_age_16384ths,
-                .internal_state = 0 // TODO: use proper value
-            }
-        };
-
-        int ret = do_apf_run(&apf_ctx);
-        if (apf_ctx.tx_buf) do_discard_buffer(&apf_ctx);
-        // Convert any exceptions internal to the program to just normal 'PASS'
-        if (ret >= EXCEPTION) {
-            u16 buf_size = apf_ctx.except_buf_sz;
-            if (buf_size >= sizeof(apf_ctx) && apf_ctx.program_len + buf_size <= apf_ctx.ram_len) {
-                u8* buf = apf_ctx.program + apf_ctx.program_len;
-                memcpy(buf, &apf_ctx, sizeof(apf_ctx));
-                buf_size -= sizeof(apf_ctx);
-                buf += sizeof(apf_ctx);
-                if (buf_size > apf_ctx.packet_len) buf_size = apf_ctx.packet_len;
-                memcpy(buf, apf_ctx.packet, buf_size);
-            }
-            ret = PASS;
-        }
-        return ret;
-    }
-}
-
-// TODO: remove apf_run in a later change.
-int apf_run(struct apf_fw_ctx *ctx, u32 *const program, const u32 program_len,
-            const u32 ram_len, const u8 *const packet,
-            const u32 packet_len, const u32 filter_age_16384ths) {
-    // Any valid ethernet packet should be at least ETH_HLEN long...
-    if (!packet) return EXCEPTION;
-    if (packet_len < ETH_HLEN) return EXCEPTION;
-
-    return apf_runner(ctx, program, program_len, ram_len, packet, packet_len, filter_age_16384ths);
-}
-FOR_KERNEL(apf_run)
-
 int apf_run_packet(struct apf_state *state, const u8 *const packet, const u32 packet_len) {
     if (!state) return EXCEPTION;
 
@@ -1657,10 +1597,54 @@ int apf_run_packet(struct apf_state *state, const u8 *const packet, const u32 pa
     if (!packet) return EXCEPTION;
     if (packet_len < ETH_HLEN) return EXCEPTION;
 
+    // Due to direct 32-bit read/write access to counters at end of ram
+    // APFv6 interpreter requires program & ram_len to be 4 byte aligned.
+    if (3 & (uintptr_t)state->ram) return EXCEPTION;
+    if (3 & state->ram_size) return EXCEPTION;
+    if (state->ram_size < 1024) return EXCEPTION; // due to JBSPTR
+
+    // We rely on ram_len + 65536 not overflowing, so require ram_len < 2GiB
+    // Similarly LDDW/STDW have special meaning for negative ram offsets.
+    // We also don't want garbage like program_len == 0xFFFFFFFF
+    if ((state->program_len | state->ram_size) >> 31) return EXCEPTION;
+
     const u32 filter_age_16384ths = apf_get_time_in_ticks() - state->program_install_time;
-    return apf_runner(state->ctx, (u32 *)state->ram, state->program_len,
-                      state->ram_size, packet, packet_len,
-                      filter_age_16384ths);
+
+    apf_context apf_ctx = {
+        .ptr_size = (u8)sizeof(void*),
+        .caller_ctx = state->ctx,
+        .program = state->ram,
+        .program_len = state->program_len,
+        .ram_len = state->ram_size,
+        .packet = packet,
+        .packet_len = packet_len,
+        .mem.named = {
+            .program_size = state->program_len,
+            .ram_len = state->ram_size,
+            .packet_size = packet_len,
+            .apf_version = APF_VERSION,
+            .filter_age = filter_age_16384ths >> 14,
+            .filter_age_16384ths = filter_age_16384ths,
+            .internal_state = state->suspended ? APF_INTERNAL_STATE_SUSPENDED : 0
+        }
+    };
+
+    int ret = do_apf_run(&apf_ctx);
+    if (apf_ctx.tx_buf) do_discard_buffer(&apf_ctx);
+    // Convert any exceptions internal to the program to just normal 'PASS'
+    if (ret >= EXCEPTION) {
+        u16 buf_size = apf_ctx.except_buf_sz;
+        if (buf_size >= sizeof(apf_ctx) && apf_ctx.program_len + buf_size <= apf_ctx.ram_len) {
+            u8* buf = apf_ctx.program + apf_ctx.program_len;
+            memcpy(buf, &apf_ctx, sizeof(apf_ctx));
+            buf_size -= sizeof(apf_ctx);
+            buf += sizeof(apf_ctx);
+            if (buf_size > apf_ctx.packet_len) buf_size = apf_ctx.packet_len;
+            memcpy(buf, apf_ctx.packet, buf_size);
+        }
+        ret = PASS;
+    }
+    return ret;
 }
 FOR_KERNEL(apf_run_packet)
 
