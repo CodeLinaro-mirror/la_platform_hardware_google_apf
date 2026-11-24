@@ -36,3 +36,21 @@ cc_test_host {
         unit_test: true,
     },
 }
+
+cc_test_host {
+    name: "apf_nan_tlv_test",
+    defaults: [
+        "apf_defaults",
+    ],
+    srcs: [
+        "apf_tlv_test.cc",
+    ],
+    sanitize: {
+        address: true,
+        undefined: true,
+    },
+    stl: "c++_static",
+    test_options: {
+        unit_test: true,
+    },
+}
