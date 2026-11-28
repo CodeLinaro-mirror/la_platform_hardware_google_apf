@@ -357,7 +357,7 @@ disas_ret apf_disassemble(const uint8_t* program, uint32_t program_len, uint32_t
                 bprintf("r%d, m[%u]", reg_num, imm - LDM_EXT_OPCODE);
             } else if (imm >= STM_EXT_OPCODE && imm < (STM_EXT_OPCODE + MEMORY_ITEMS)) {
                 print_opcode("stm");
-                bprintf("r%d, m[%u]", reg_num, imm - STM_EXT_OPCODE);
+                bprintf("m[%u], r%d", imm - STM_EXT_OPCODE, reg_num);
             } else switch (imm) {
                 case NOT_EXT_OPCODE:
                     print_opcode("not");

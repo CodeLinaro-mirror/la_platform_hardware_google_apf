@@ -75,11 +75,10 @@ std::string Trim(const std::string &s) {
     return s.substr(start, end - start + 1);
 }
 
-std::vector<std::string> DisassembleProgram(const uint8_t *prog, size_t len) {
+std::vector<std::string> DisassembleProgram(const uint8_t *prog, size_t len, bool is_v6 = true) {
     std::vector<std::string> lines;
     for (uint32_t pc = 0; pc < len;) {
-        const disas_ret ret =
-            apf_disassemble(prog, static_cast<uint32_t>(len), &pc, true /* is_v6 */);
+        const disas_ret ret = apf_disassemble(prog, static_cast<uint32_t>(len), &pc, is_v6);
         lines.push_back(Trim(ret.content));
     }
     return lines;
@@ -516,6 +515,7 @@ TEST(ApfGeneratorTest, testArithmeticLoadsAndMemoryInstructions) {
         apf_gen_define_label(gen.get(), lbl2);
         apf_gen_add_ldm(gen.get(), APF_REG_R0, APF_MEM_PACKET_SIZE);
         apf_gen_add_stm(gen.get(), APF_REG_R0, 0);
+        apf_gen_add_stm(gen.get(), APF_REG_R1, 15);
         apf_gen_add_not(gen.get(), APF_REG_R0);
         apf_gen_add_neg(gen.get(), APF_REG_R1);
         apf_gen_add_swap(gen.get());
@@ -531,7 +531,7 @@ TEST(ApfGeneratorTest, testArithmeticLoadsAndMemoryInstructions) {
         EXPECT_EQ(DisassembleProgram(buf.get(), len),
                   (std::vector<std::string>{
                       "0: data        0,",
-                      "3: debugbuf    size=1960",
+                      "3: debugbuf    size=1958",
                       "7: ldh         r0, [12]",
                       "9: ldw         r1, [14]",
                       "11: ldbx        r0, [r1+1]",
@@ -544,13 +544,22 @@ TEST(ApfGeneratorTest, testArithmeticLoadsAndMemoryInstructions) {
                       "33: jbseq       r0, (4), 40, 506f9a13",
                       "40: jbsne       r0, (2047), 2092, " + std::string(2047 * 2, 'a'),
                       "2092: ldm         r0, m[14]",
-                      "2094: stm         r0, m[0]",
-                      "2096: not         r0",
-                      "2098: neg         r1",
-                      "2100: swap",
-                      "2102: mov         r1, r0",
-                      "2104: lddw        r0, counter=7",
-                      "2106: stdw        counter=7, r0",
+                      "2094: stm         m[0], r0",
+                      "2096: stm         m[15], r1",
+                      "2098: not         r0",
+                      "2100: neg         r1",
+                      "2102: swap",
+                      "2104: mov         r1, r0",
+                      "2106: lddw        r0, counter=7",
+                      "2108: stdw        counter=7, r0",
+                  }));
+
+        // Verify stm also prints destination first in APFv4 mode (is_v6 = false).
+        const std::vector<uint8_t> v4_stm = HexToBytes("aa10ab1f");
+        EXPECT_EQ(DisassembleProgram(v4_stm.data(), v4_stm.size(), false /* is_v6 */),
+                  (std::vector<std::string>{
+                      "0: stm         m[0], r0",
+                      "2: stm         m[15], r1",
                   }));
 
         // Verify invalid operand cases return -1 and latch sticky error state
