@@ -19,8 +19,6 @@
 #include <stdio.h>
 
 #include "disassembler.h"
-#include "next/apf_defs.h"
-#include "next/apf.h"
 
 // Disassembles an APF program. A hex dump of the program is supplied on stdin.
 //
@@ -39,8 +37,7 @@ int main(void) {
       program[program_len++] = byte;
   }
 
-  const u8 v6_marker = JMP_OPCODE << 3 | 1;
-  const bool is_v6 = (program[0] & 0b11111001) == v6_marker;
+  const bool is_v6 = apf_program_is_v6(program, program_len);
   if (is_v6) {
       printf("APFv6 program:\n");
   } else {

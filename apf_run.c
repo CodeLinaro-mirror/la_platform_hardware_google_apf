@@ -425,12 +425,11 @@ int main(int argc, char* argv[]) {
             ++versions;
         }
     }
-    disassemble_as_v6_plus = apf_version >= 6000;
-
     if (!program) {
         printf("Must have APF program in option.\n");
         exit(1);
     }
+    disassemble_as_v6_plus = apf_version >= 6000 && apf_program_is_v6(program, program_len);
 
     if (!filename && !packet) {
         printf("Missing file or packet after program.\n");

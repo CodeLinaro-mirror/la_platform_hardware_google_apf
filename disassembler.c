@@ -32,7 +32,11 @@ char prefix_buf[16];
 char print_buf[8196];
 char* buf_ptr;
 size_t buf_remain;
-bool v6_mode = false;
+
+bool apf_program_is_v6(const uint8_t* program, uint32_t program_len) {
+    const uint8_t v6_marker = (JMP_OPCODE << 3) | 1;
+    return program != NULL && program_len > 0 && (program[0] & 0b11111001) == v6_marker;
+}
 
 __attribute__ ((format (printf, 1, 2) ))
 static void bprintf(const char* format, ...) {
@@ -213,7 +217,6 @@ disas_ret apf_disassemble(const uint8_t* program, uint32_t program_len, uint32_t
                 PRINT_OPCODE();
                 print_jump_target(*ptr2pc + imm, program_len);
             } else {
-                v6_mode = true;
                 print_opcode("data");
                 bprintf("%d, ", imm);
                 uint32_t len = imm;
@@ -541,7 +544,7 @@ disas_ret apf_disassemble(const uint8_t* program, uint32_t program_len, uint32_t
         case LDDW_OPCODE:
         case STDW_OPCODE:
             PRINT_OPCODE();
-            if (v6_mode) {
+            if (is_v6) {
                 if (opcode == LDDW_OPCODE) {
                     bprintf("r%u, counter=%d", reg_num, imm);
                 } else {

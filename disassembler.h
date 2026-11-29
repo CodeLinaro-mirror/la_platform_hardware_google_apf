@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -26,6 +27,11 @@ typedef struct {
     const char* prefix;
     const char* content;
 } disas_ret;
+
+/**
+ * Returns true if the program starts with an APFv6+ jmpdata instruction.
+ */
+bool apf_program_is_v6(const uint8_t* program, uint32_t program_len);
 
 /**
  * Disassembles an APF program into a human-readable format.

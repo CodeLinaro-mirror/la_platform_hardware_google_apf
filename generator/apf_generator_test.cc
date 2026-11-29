@@ -108,6 +108,41 @@ int AddJbsneHex(struct apf_generator *gen, apf_label tgt_label, const char *hex)
 
 }  // namespace
 
+TEST(ApfGeneratorTest, testDisassembleLddwStdwVersionMode) {
+    // Runs first (before any data instruction has been disassembled) to ensure
+    // standalone APFv6 lddw/stdw fragments honor is_v6 = true without a prior
+    // jmpdata instruction, and APFv4 lddw/stdw honor is_v6 = false even after
+    // decoding an APFv6 jmpdata instruction.
+    const std::vector<uint8_t> v6_counters = HexToBytes("b207ba07bb07");
+    EXPECT_FALSE(apf_program_is_v6(nullptr, 0));
+    EXPECT_FALSE(apf_program_is_v6(v6_counters.data(), 0));
+    EXPECT_FALSE(apf_program_is_v6(v6_counters.data(), static_cast<uint32_t>(v6_counters.size())));
+    EXPECT_EQ(DisassembleProgram(v6_counters.data(), v6_counters.size(), true /* is_v6 */),
+              (std::vector<std::string>{
+                  "0: lddw        r0, counter=7",
+                  "2: stdw        counter=7, r0",
+                  "4: stdw        counter=7, r1",
+              }));
+
+    const std::vector<uint8_t> v6_data = HexToBytes("750000");
+    EXPECT_TRUE(apf_program_is_v6(v6_data.data(), static_cast<uint32_t>(v6_data.size())));
+    EXPECT_EQ(DisassembleProgram(v6_data.data(), v6_data.size(), true /* is_v6 */),
+              (std::vector<std::string>{"0: data        0,"}));
+
+    const std::vector<uint8_t> v4_lddw_stdw = HexToBytes("b0b204b3fcb8ba04bbfc");
+    EXPECT_FALSE(
+        apf_program_is_v6(v4_lddw_stdw.data(), static_cast<uint32_t>(v4_lddw_stdw.size())));
+    EXPECT_EQ(DisassembleProgram(v4_lddw_stdw.data(), v4_lddw_stdw.size(), false /* is_v6 */),
+              (std::vector<std::string>{
+                  "0: lddw        r0, [r1]",
+                  "1: lddw        r0, [r1+4]",
+                  "3: lddw        r1, [r0-4]",
+                  "5: stdw        r0, [r1]",
+                  "6: stdw        r0, [r1+4]",
+                  "8: stdw        r1, [r0-4]",
+              }));
+}
+
 TEST(ApfGeneratorTest, testApfInstructions) {
     // Freshly allocated program auto-emits 3-byte empty jmpdata + 4-byte debugbuf prologue
     {
