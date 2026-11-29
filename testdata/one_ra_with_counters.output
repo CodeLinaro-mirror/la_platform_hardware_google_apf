@@ -3,7 +3,7 @@
        0        0       (   2)    0: li          r1, -4
        0 fffffffc       (   1)    2: lddw        r0, [r1]
       29 fffffffc       (   2)    3: add         r0, 1
-      2a fffffffc       (   1)    5: stdw        r0, [r1]
+      2a fffffffc       (   1)    5: stdw        [r1], r0
       2a fffffffc       (   2)    6: ldh         r0, [12]
     86dd fffffffc       (   2)    8: li          r1, -104
     86dd ffffff98       (   5)   10: jlt         r0, 0x600, 503
@@ -50,7 +50,7 @@
       82 ffffffc8       (   2)  493: jmp         503
       82 ffffffc8       (   1)  503: lddw        r0, [r1]
       1b ffffffc8       (   2)  504: add         r0, 1
-      1c ffffffc8       (   1)  506: stdw        r0, [r1]
+      1c ffffffc8       (   1)  506: stdw        [r1], r0
       1c ffffffc8       (   2)  507: jmp         DROP
       1c ffffffc8       (   0)  510: DROP
 Packet dropped

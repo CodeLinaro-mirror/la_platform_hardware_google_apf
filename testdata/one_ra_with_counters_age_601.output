@@ -3,7 +3,7 @@
        0        0       (   2)    0: li          r1, -4
        0 fffffffc       (   1)    2: lddw        r0, [r1]
       29 fffffffc       (   2)    3: add         r0, 1
-      2a fffffffc       (   1)    5: stdw        r0, [r1]
+      2a fffffffc       (   1)    5: stdw        [r1], r0
       2a fffffffc       (   2)    6: ldh         r0, [12]
     86dd fffffffc       (   2)    8: li          r1, -104
     86dd ffffff98       (   5)   10: jlt         r0, 0x600, 503
@@ -29,7 +29,7 @@
      259 ffffffac       (   2)  495: li          r1, -28
      259 ffffffe4       (   1)  497: lddw        r0, [r1]
        0 ffffffe4       (   2)  498: add         r0, 1
-       1 ffffffe4       (   1)  500: stdw        r0, [r1]
+       1 ffffffe4       (   1)  500: stdw        [r1], r0
        1 ffffffe4       (   2)  501: jmp         PASS
        1 ffffffe4       (   0)  509: PASS
 Packet passed

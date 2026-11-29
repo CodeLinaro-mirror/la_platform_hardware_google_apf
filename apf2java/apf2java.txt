@@ -1,7 +1,7 @@
        0: li          r1, -8
        2: lddw        r0, [r1]
        3: add         r0, 1
-       5: stdw        r0, [r1]
+       5: stdw        [r1], r0
        6: ldh         r0, [12]
        8: li          r1, -120
       10: jlt         r0, 0x600, 570
@@ -129,9 +129,9 @@
      562: li          r1, -40
      564: lddw        r0, [r1]
      565: add         r0, 1
-     567: stdw        r0, [r1]
+     567: stdw        [r1], r0
      568: jmp         PASS
      570: lddw        r0, [r1]
      571: add         r0, 1
-     573: stdw        r0, [r1]
+     573: stdw        [r1], r0
      574: jmp         DROP

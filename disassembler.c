@@ -550,10 +550,16 @@ disas_ret apf_disassemble(const uint8_t* program, uint32_t program_len, uint32_t
                     bprintf("counter=%d, r%u", imm, reg_num);
                 }
             } else {
+                if (opcode == LDDW_OPCODE) {
+                    bprintf("r%u, ", reg_num);
+                }
                 if (signed_imm) {
-                    bprintf("r%u, [r%u%+d]", reg_num, reg_num ^ 1, signed_imm);
+                    bprintf("[r%u%+d]", reg_num ^ 1, signed_imm);
                 } else {
-                    bprintf("r%u, [r%u]", reg_num, reg_num ^ 1);
+                    bprintf("[r%u]", reg_num ^ 1);
+                }
+                if (opcode == STDW_OPCODE) {
+                    bprintf(", r%u", reg_num);
                 }
             }
             break;

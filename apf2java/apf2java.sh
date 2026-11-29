@@ -21,7 +21,7 @@ sed -r \
 's@: jset +r([01]), 0x([0-9a-f]+), ([0-9]+)@: gen.addJumpIfR\1AnyBitsSet(0x\2, LABEL_\3);@;'\
 's@: jmp +([0-9]+)@: gen.addJump(LABEL_\1);@;'\
 's@: lddw +r0, \[r1\]@: gen.addLoadData(R0, 0);@;'\
-'s@: stdw +r0, \[r1\]@: gen.addStoreData(R0, 0);@;'\
+'s@: stdw +\[r1\], r0@: gen.addStoreData(R0, 0);@;'\
 's@: ldb +r([01]), \[([0-9]+)\]@: gen.addLoad8(R\1, \2);@;'\
 's@: ldh +r([01]), \[([0-9]+)\]@: gen.addLoad16(R\1, \2);@;'\
 's@: ldw +r([01]), \[([0-9]+)\]@: gen.addLoad32(R\1, \2);@;'\

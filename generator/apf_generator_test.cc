@@ -143,12 +143,12 @@ TEST(ApfGeneratorTest, testDisassembleLddwStdwVersionMode) {
                   "7: lddw        r0, [r1-4]",
                   "10: lddw        r1, [r0+32767]",
                   "13: lddw        r1, [r0-2147483648]",
-                  "18: stdw        r0, [r1]",
-                  "19: stdw        r0, [r1+4]",
-                  "21: stdw        r1, [r0-4]",
-                  "23: stdw        r1, [r0-32768]",
-                  "26: stdw        r0, [r1+2147483647]",
-                  "31: stdw        r0, [r1-2147483648]",
+                  "18: stdw        [r1], r0",
+                  "19: stdw        [r1+4], r0",
+                  "21: stdw        [r0-4], r1",
+                  "23: stdw        [r0-32768], r1",
+                  "26: stdw        [r1+2147483647], r0",
+                  "31: stdw        [r1-2147483648], r0",
               }));
 }
 
