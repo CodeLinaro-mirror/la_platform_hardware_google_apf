@@ -129,7 +129,9 @@ TEST(ApfGeneratorTest, testDisassembleLddwStdwVersionMode) {
     EXPECT_EQ(DisassembleProgram(v6_data.data(), v6_data.size(), true /* is_v6 */),
               (std::vector<std::string>{"0: data        0,"}));
 
-    const std::vector<uint8_t> v4_lddw_stdw = HexToBytes("b0b204b3fcb8ba04bbfc");
+    const std::vector<uint8_t> v4_lddw_stdw =
+        HexToBytes("b0b204b3fcb380b4fffcb57fffb780000000"
+                   "b8ba04bbfcbd8000be7fffffffbe80000000");
     EXPECT_FALSE(
         apf_program_is_v6(v4_lddw_stdw.data(), static_cast<uint32_t>(v4_lddw_stdw.size())));
     EXPECT_EQ(DisassembleProgram(v4_lddw_stdw.data(), v4_lddw_stdw.size(), false /* is_v6 */),
@@ -137,9 +139,16 @@ TEST(ApfGeneratorTest, testDisassembleLddwStdwVersionMode) {
                   "0: lddw        r0, [r1]",
                   "1: lddw        r0, [r1+4]",
                   "3: lddw        r1, [r0-4]",
-                  "5: stdw        r0, [r1]",
-                  "6: stdw        r0, [r1+4]",
-                  "8: stdw        r1, [r0-4]",
+                  "5: lddw        r1, [r0-128]",
+                  "7: lddw        r0, [r1-4]",
+                  "10: lddw        r1, [r0+32767]",
+                  "13: lddw        r1, [r0-2147483648]",
+                  "18: stdw        r0, [r1]",
+                  "19: stdw        r0, [r1+4]",
+                  "21: stdw        r1, [r0-4]",
+                  "23: stdw        r1, [r0-32768]",
+                  "26: stdw        r0, [r1+2147483647]",
+                  "31: stdw        r0, [r1-2147483648]",
               }));
 }
 

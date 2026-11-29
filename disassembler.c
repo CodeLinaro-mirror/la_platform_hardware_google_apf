@@ -181,8 +181,7 @@ disas_ret apf_disassemble(const uint8_t* program, uint32_t program_len, uint32_t
         const uint32_t imm_len = 1 << (len_field - 1);
         imm = DECODE_IMM(imm_len);
         // Sign extend imm into signed_imm.
-        signed_imm = (int32_t)imm;
-        signed_imm <<= (4 - imm_len) * 8;
+        signed_imm = (int32_t)(imm << ((4 - imm_len) * 8));
         signed_imm >>= (4 - imm_len) * 8;
     }
     switch (opcode) {
@@ -551,10 +550,8 @@ disas_ret apf_disassemble(const uint8_t* program, uint32_t program_len, uint32_t
                     bprintf("counter=%d, r%u", imm, reg_num);
                 }
             } else {
-                if (signed_imm > 0) {
-                    bprintf("r%u, [r%u+%d]", reg_num, reg_num ^ 1, signed_imm);
-                } else if (signed_imm < 0) {
-                    bprintf("r%u, [r%u-%d]", reg_num, reg_num ^ 1, -signed_imm);
+                if (signed_imm) {
+                    bprintf("r%u, [r%u%+d]", reg_num, reg_num ^ 1, signed_imm);
                 } else {
                     bprintf("r%u, [r%u]", reg_num, reg_num ^ 1);
                 }
