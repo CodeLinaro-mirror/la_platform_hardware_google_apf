@@ -113,6 +113,10 @@ int apf_session_read_data(struct apf_state *state,
     return apfnext__apf_read(state, actual_ram_len - length, buf, length);
 }
 
+uint32_t apf_session_get_ram_size(struct apf_state *state) {
+    return apfnext__apf_get_ram_size(state);
+}
+
 int apf_session_process_timer_events(uint32_t now_16384ths) {
     int count = 0;
     apf_test_set_time_in_ticks(now_16384ths);

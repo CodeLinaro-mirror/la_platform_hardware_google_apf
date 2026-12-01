@@ -85,6 +85,7 @@ static const char* opcode_names [] = {
     [JNSET_OPCODE] = "jnset",
     [JBSPTRMATCH_OPCODE] = NULL,
     [ALLOC_XMIT_OPCODE] = NULL,
+    [JMBIT_OPCODE] = NULL,
 };
 
 static void print_jump_target(uint32_t target, uint32_t program_len) {
@@ -630,6 +631,13 @@ disas_ret apf_disassemble(const uint8_t* program, uint32_t program_len, uint32_t
                 }
             }
             break;
+        case JMBIT_OPCODE: {
+            const uint8_t sb = DECODE_IMM(1);
+            print_opcode(reg_num ? "jmbit" : "jnmbit");
+            bprintf("m[%u], %u, ", sb >> 5, sb & 31u);
+            print_jump_target(*ptr2pc + imm, program_len);
+            break;
+        }
         // Unknown opcode
         default:
             bprintf("unknown %u", opcode);

@@ -68,3 +68,20 @@ cc_library_headers {
     host_supported: true,
     visibility: ["//hardware/google/apf:__subpackages__"],
 }
+
+cc_test {
+    name: "apf_next_test",
+    defaults: ["apf_defaults"],
+    host_supported: true,
+    srcs: [
+        "apf_next_test.cc",
+    ],
+    static_libs: [
+        "libapf",
+        "libapfdisassembler",
+    ],
+    test_suites: ["general-tests"],
+    test_options: {
+        unit_test: true,
+    },
+}
