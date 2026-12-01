@@ -455,6 +455,41 @@ typedef union {
  */
 #define SETTIMER_EXT_OPCODE 60
 
+/* APFv8: Register <-> memory-slot ALU operations across all 16 temporary slots m[0..15].
+ * Each operation occupies a 16-opcode block: imm = BASE + slot (slot in 0..15).
+ * R selects the register operand (R0 or R1) and preserves the other register.
+ *
+ * 2-byte encoding (len_field = 1, imm in 128..255):
+ *   ADD_R_M_EXT_OPCODE_BASE    (128..143): REG += m[slot]        ("add r0, m[6]")
+ *   ADD_M_R_EXT_OPCODE_BASE    (144..159): m[slot] += REG        ("add m[10], r0")
+ *   SUB_R_M_EXT_OPCODE_BASE    (160..175): REG -= m[slot]        ("sub r0, m[6]")
+ *   SUB_M_R_EXT_OPCODE_BASE    (176..191): m[slot] -= REG        ("sub m[0], r0")
+ *   OR_R_M_EXT_OPCODE_BASE     (192..207): REG |= m[slot]        ("or r0, m[1]")
+ *   OR_M_R_EXT_OPCODE_BASE     (208..223): m[slot] |= REG        ("or m[1], r0")
+ *   ANDNOT_R_M_EXT_OPCODE_BASE (224..239): REG &= ~m[slot]       ("andnot r0, m[1]")
+ *   ANDNOT_M_R_EXT_OPCODE_BASE (240..255): m[slot] &= ~REG       ("andnot m[1], r0")
+ *
+ * 3-byte encoding (len_field = 2, imm in 256..319):
+ *   MIN_R_M_EXT_OPCODE_BASE    (256..271): REG = min(REG, m[s])  ("min r0, m[0]")   (unsigned)
+ *   MIN_M_R_EXT_OPCODE_BASE    (272..287): m[s] = min(m[s], REG) ("min m[0], r0")   (unsigned)
+ *   MAX_R_M_EXT_OPCODE_BASE    (288..303): REG = max(REG, m[s])  ("max r0, m[0]")   (unsigned)
+ *   MAX_M_R_EXT_OPCODE_BASE    (304..319): m[s] = max(m[s], REG) ("max m[0], r0")   (unsigned)
+ */
+#define MEM_ALU_EXT_OPCODE_BASE    128
+#define ADD_R_M_EXT_OPCODE_BASE    128
+#define ADD_M_R_EXT_OPCODE_BASE    144
+#define SUB_R_M_EXT_OPCODE_BASE    160
+#define SUB_M_R_EXT_OPCODE_BASE    176
+#define OR_R_M_EXT_OPCODE_BASE     192
+#define OR_M_R_EXT_OPCODE_BASE     208
+#define ANDNOT_R_M_EXT_OPCODE_BASE 224
+#define ANDNOT_M_R_EXT_OPCODE_BASE 240
+#define MIN_R_M_EXT_OPCODE_BASE    256
+#define MIN_M_R_EXT_OPCODE_BASE    272
+#define MAX_R_M_EXT_OPCODE_BASE    288
+#define MAX_M_R_EXT_OPCODE_BASE    304
+#define MEM_ALU_EXT_OPCODE_END     320
+
 /* APFv8: Set or clear a single bit in temporary memory slot m[0..15].
  * Preserves R0 and R1.
  *   Encoding: [EXT_OPCODE<<3 | 2<<1 | R] [be16 imm]  (3 bytes)

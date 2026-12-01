@@ -362,6 +362,19 @@ disas_ret apf_disassemble(const uint8_t* program, uint32_t program_len, uint32_t
             } else if (imm >= STM_EXT_OPCODE && imm < (STM_EXT_OPCODE + MEMORY_ITEMS)) {
                 print_opcode("stm");
                 bprintf("m[%u], r%d", imm - STM_EXT_OPCODE, reg_num);
+            } else if (imm >= MEM_ALU_EXT_OPCODE_BASE && imm < MEM_ALU_EXT_OPCODE_END) {
+                static const char * const mem_alu_names[6] = {
+                    "add", "sub", "or", "andnot", "min", "max"
+                };
+                const uint32_t k = (imm - MEM_ALU_EXT_OPCODE_BASE) >> 5;
+                const uint32_t slot = imm & 15u;
+                const bool to_mem = ((imm >> 4) & 1u) != 0;
+                print_opcode(mem_alu_names[k]);
+                if (to_mem) {
+                    bprintf("m[%u], r%u", slot, reg_num);
+                } else {
+                    bprintf("r%u, m[%u]", reg_num, slot);
+                }
             } else if (imm >= MEMBIT_EXT_OPCODE_BASE && imm < MEMBIT_EXT_OPCODE_END) {
                 print_opcode(reg_num ? "clrbit" : "setbit");
                 bprintf("m[%u], %u", (imm >> 5) & 15u, imm & 31u);
