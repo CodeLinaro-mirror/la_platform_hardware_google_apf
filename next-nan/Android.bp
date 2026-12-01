@@ -27,6 +27,9 @@ cc_test_host {
     srcs: [
         "apf_sda_test.cc",
     ],
+    header_libs: [
+        "apf_next_headers",
+    ],
     sanitize: {
         address: true,
         undefined: true,
@@ -44,6 +47,9 @@ cc_test_host {
     ],
     srcs: [
         "apf_tlv_test.cc",
+    ],
+    header_libs: [
+        "apf_next_headers",
     ],
     sanitize: {
         address: true,

@@ -61,3 +61,10 @@ cc_test_host {
     ],
     stl: "c++_static",
 }
+
+cc_library_headers {
+    name: "apf_next_headers",
+    export_include_dirs: ["."],
+    host_supported: true,
+    visibility: ["//hardware/google/apf:__subpackages__"],
+}

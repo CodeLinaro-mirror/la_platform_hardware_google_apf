@@ -21,7 +21,7 @@
 #include <gtest/gtest.h>
 
 #include "apf_interpreter.h"
-#include "../next/apf_defs.h"
+#include "apf_defs.h"
 #include "apf_sda.h"
 #include "apf_tlv.h"
 #include "test_nan_frames.h"
