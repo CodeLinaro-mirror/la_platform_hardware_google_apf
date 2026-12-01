@@ -41,7 +41,6 @@ bool apf_program_is_v6(const uint8_t* program, uint32_t program_len);
  * @param ptr2pc pointer to the program counter which points to the current instruction.
  *           After function call, the program counter will be updated to point to the
  *           next instruction.
- * @param ptr2pc pointer to the program counter which points to the current instruction.
  * @param is_v6 if it is an APFv6 program or not.
  *
  * @return pointer to static buffer which contains human readable text.
