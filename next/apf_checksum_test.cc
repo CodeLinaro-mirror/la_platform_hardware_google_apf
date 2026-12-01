@@ -63,8 +63,8 @@ TEST(ApfChecksumTest, CalcIPv4UDPChecksum) {
                                 true /* udp */);
     EXPECT_EQ(dscp, 1);
     // Verify IPv4 header checksum
-    EXPECT_EQ(read_be16((uint8_t *)&ether_ipv4_udp_pkt.pkt.iphdr.check), 0x9535);
-    EXPECT_EQ(read_be16((uint8_t *)&ether_ipv4_udp_pkt.pkt.udphdr.check), 0xa73d);
+    EXPECT_EQ(read_be16((uint8_t *)&ether_ipv4_udp_pkt.pkt.iphdr.check), 0x9535u);
+    EXPECT_EQ(read_be16((uint8_t *)&ether_ipv4_udp_pkt.pkt.udphdr.check), 0xa73du);
 }
 
 TEST(ApfChecksumTest, CalcIPv6UDPChecksum) {
@@ -104,7 +104,7 @@ TEST(ApfChecksumTest, CalcIPv6UDPChecksum) {
                                 true /* udp */);
     EXPECT_EQ(dscp, 6);
     // verify UDP checksum
-    EXPECT_EQ(read_be16((uint8_t *)&ether_ipv6_udp_pkt.pkt.udphdr.check), 0x1cbd);
+    EXPECT_EQ(read_be16((uint8_t *)&ether_ipv6_udp_pkt.pkt.udphdr.check), 0x1cbdu);
 }
 
 TEST(ApfChecksumTest, CalcICMPv6Checksum) {
@@ -142,7 +142,7 @@ TEST(ApfChecksumTest, CalcICMPv6Checksum) {
                                 false /* udp */);
     EXPECT_EQ(dscp, 6);
     // verify layer 4 checksum
-    EXPECT_EQ(read_be16((uint8_t *)&ether_ipv6_icmp6_pkt.pkt.icmp6hdr.icmp6_cksum), 0x8a09);
+    EXPECT_EQ(read_be16((uint8_t *)&ether_ipv6_icmp6_pkt.pkt.icmp6hdr.icmp6_cksum), 0x8a09u);
 }
 
 TEST(ApfChecksumTest, CalcICMPv6ChecksumWithHopByHopOption) {
@@ -189,7 +189,7 @@ TEST(ApfChecksumTest, CalcICMPv6ChecksumWithHopByHopOption) {
                                         false /* udp */);
     EXPECT_EQ(dscp, 0);
     // verify layer 4 checksum
-    EXPECT_EQ(read_be16((uint8_t *)&ether_ipv6_hopopts_icmp6_pkt.pkt.icmp6hdr.icmp6_cksum), 0xf760);
+    EXPECT_EQ(read_be16((uint8_t *)&ether_ipv6_hopopts_icmp6_pkt.pkt.icmp6hdr.icmp6_cksum), 0xf760u);
 }
 
 TEST(ApfChecksumTest, CalcIGMPv2Checksum) {
@@ -233,7 +233,7 @@ TEST(ApfChecksumTest, CalcIGMPv2Checksum) {
                                         false /* udp */);
     EXPECT_EQ(dscp, 0);
     // Verify IPv4 header checksum
-    EXPECT_EQ(read_be16((uint8_t *)&ether_ipv4_igmpv2_pkt.pkt.iphdr.check), 0x8853);
+    EXPECT_EQ(read_be16((uint8_t *)&ether_ipv4_igmpv2_pkt.pkt.iphdr.check), 0x8853u);
 }
 
 }  // namespace apf

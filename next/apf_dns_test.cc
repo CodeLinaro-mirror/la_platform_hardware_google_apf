@@ -28,7 +28,7 @@ TEST(ApfDnsTest, MatchSingleNameWithNoNameCompression) {
     };
     u32 ofs = 12;
     EXPECT_EQ(match_single_name(needle_match, needle_match + sizeof(needle_match), udp_payload, sizeof(udp_payload), &ofs), match);
-    EXPECT_EQ(ofs, 29);
+    EXPECT_EQ(ofs, 29u);
     const uint8_t needle_match_star[] = {
         0x04, '_', 'N', 'M', 'T',
         0xff,
@@ -37,7 +37,7 @@ TEST(ApfDnsTest, MatchSingleNameWithNoNameCompression) {
     };
     ofs = 12;
     EXPECT_EQ(match_single_name(needle_match_star, needle_match_star + sizeof(needle_match_star), udp_payload, sizeof(udp_payload), &ofs), match);
-    EXPECT_EQ(ofs, 29);
+    EXPECT_EQ(ofs, 29u);
     const uint8_t needle_nomatch[] = {
         0x04, '_', 'M', 'M', 'M',
         0x04, '_', 't', 'c', 'p',
@@ -46,7 +46,7 @@ TEST(ApfDnsTest, MatchSingleNameWithNoNameCompression) {
     };
     ofs = 12;
     EXPECT_EQ(match_single_name(needle_nomatch, needle_nomatch + sizeof(needle_nomatch), udp_payload, sizeof(udp_payload), &ofs), nomatch);
-    EXPECT_EQ(ofs, 29);
+    EXPECT_EQ(ofs, 29u);
     const uint8_t needle_nomatch_star[] = {
         0xff,
         0x04, '_', 'u', 'd', 'p',
@@ -55,7 +55,7 @@ TEST(ApfDnsTest, MatchSingleNameWithNoNameCompression) {
     };
     ofs = 12;
     EXPECT_EQ(match_single_name(needle_nomatch_star, needle_nomatch_star + sizeof(needle_nomatch_star), udp_payload, sizeof(udp_payload), &ofs), nomatch);
-    EXPECT_EQ(ofs, 29);
+    EXPECT_EQ(ofs, 29u);
 }
 
 TEST(ApfDnsTest, MatchSingleNameWithNameCompression) {
@@ -80,7 +80,7 @@ TEST(ApfDnsTest, MatchSingleNameWithNameCompression) {
     };
     u32 ofs = 27;
     EXPECT_EQ(match_single_name(needle_match, needle_match + sizeof(needle_match), udp_payload, sizeof(udp_payload), &ofs), match);
-    EXPECT_EQ(ofs, 29);
+    EXPECT_EQ(ofs, 29u);
     const uint8_t needle_match_star[] = {
         0x01, 'B',
         0xff,
@@ -88,7 +88,7 @@ TEST(ApfDnsTest, MatchSingleNameWithNameCompression) {
     };
     ofs = 27;
     EXPECT_EQ(match_single_name(needle_match_star, needle_match_star + sizeof(needle_match_star), udp_payload, sizeof(udp_payload), &ofs), match);
-    EXPECT_EQ(ofs, 29);
+    EXPECT_EQ(ofs, 29u);
 }
 
 TEST(ApfDnsTest, MatchSingleNameWithInfiniteloop) {

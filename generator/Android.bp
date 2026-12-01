@@ -42,6 +42,14 @@ cc_test {
         "libapfdisassembler",
     ],
     test_suites: ["general-tests"],
+    target: {
+        host: {
+            sanitize: {
+                address: true,
+                undefined: true,
+            },
+        },
+    },
     test_options: {
         unit_test: true,
     },
