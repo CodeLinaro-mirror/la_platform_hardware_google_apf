@@ -582,6 +582,18 @@ typedef union {
  */
 #define SETTIMER_EXT_OPCODE 60
 
+/* APFv8: Set or clear a single bit in temporary memory slot m[0..15].
+ * Preserves R0 and R1.
+ *   Encoding: [EXT_OPCODE<<3 | 2<<1 | R] [be16 imm]  (3 bytes)
+ *   imm = MEMBIT_EXT_OPCODE_BASE + (slot << 5) + bit  (512..1023)
+ *     slot in 0..15, bit in 0..31
+ *   R=0 (setbit): m[slot] |=  (1u << bit)
+ *   R=1 (clrbit): m[slot] &= ~(1u << bit)
+ * e.g. "setbit m[0], 5", "clrbit m[7], 1", "setbit m[15], 31"
+ */
+#define MEMBIT_EXT_OPCODE_BASE 512
+#define MEMBIT_EXT_OPCODE_END  1024
+
 // This extended opcode is used to implement PKTDATACOPY_OPCODE
 #define PKTDATACOPYIMM_EXT_OPCODE 65536
 
@@ -828,7 +840,7 @@ static int csum_and_return_dscp(u8* const pkt,
 }
 // End include of apf_checksum.h
 
-#define APF_VERSION 20261202
+#define APF_VERSION 20261203
 
 // User hook for interpreter debug tracing.
 #ifdef APF_TRACE_HOOK
@@ -1244,6 +1256,7 @@ APF_STATIC_ASSERT(APF_JMEM_EQ == 0 && APF_JMEM_GT == 1 &&
                   APF_JMEM_ANY == 2 && APF_JMEM_LT_ALL == 3 &&
                   APF_JMEM_VAL_R0 == 0 && APF_JMEM_VAL_U8 == 1 &&
                   APF_JMEM_VAL_BE16 == 2 && APF_JMEM_VAL_BE32 == 3);
+APF_STATIC_ASSERT(MEMBIT_EXT_OPCODE_BASE == 512 && MEMBIT_EXT_OPCODE_END == 1024);
 
 static int do_apf_run(apf_context *ctx, struct apf_state *state) {
 // Is offset within ram bounds?
@@ -1494,6 +1507,10 @@ static int do_apf_run(apf_context *ctx, struct apf_state *state) {
                 REG = ctx->mem.slot[imm - LDM_EXT_OPCODE];
             } else if (imm >= STM_EXT_OPCODE && imm < (STM_EXT_OPCODE + MEMORY_ITEMS)) {
                 ctx->mem.slot[imm - STM_EXT_OPCODE] = REG;
+            } else if ((imm >> 9) == 1u) {
+                const u32 mask = 1u << (imm & 31u);
+                u32 *const slot = &ctx->mem.slot[(imm >> 5) & 15u];
+                if (reg_num) *slot &= ~mask; else *slot |= mask;
             } else switch (imm) {
               case NOT_EXT_OPCODE: REG = ~REG;      break;
               case NEG_EXT_OPCODE: REG = -REG;      break;

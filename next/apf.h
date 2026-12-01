@@ -455,6 +455,18 @@ typedef union {
  */
 #define SETTIMER_EXT_OPCODE 60
 
+/* APFv8: Set or clear a single bit in temporary memory slot m[0..15].
+ * Preserves R0 and R1.
+ *   Encoding: [EXT_OPCODE<<3 | 2<<1 | R] [be16 imm]  (3 bytes)
+ *   imm = MEMBIT_EXT_OPCODE_BASE + (slot << 5) + bit  (512..1023)
+ *     slot in 0..15, bit in 0..31
+ *   R=0 (setbit): m[slot] |=  (1u << bit)
+ *   R=1 (clrbit): m[slot] &= ~(1u << bit)
+ * e.g. "setbit m[0], 5", "clrbit m[7], 1", "setbit m[15], 31"
+ */
+#define MEMBIT_EXT_OPCODE_BASE 512
+#define MEMBIT_EXT_OPCODE_END  1024
+
 // This extended opcode is used to implement PKTDATACOPY_OPCODE
 #define PKTDATACOPYIMM_EXT_OPCODE 65536
 

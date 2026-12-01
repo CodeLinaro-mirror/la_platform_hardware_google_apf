@@ -195,6 +195,27 @@ void EmitJmemR0(std::vector<uint8_t>& prog, uint32_t op, bool jump_if_true, uint
     prog.push_back(ctrl);
 }
 
+// Appends checks verifying R0 == exp_r0, R1 == exp_r1, and m[slot] == exp_slot, then EmitDrop.
+// Any mismatch jumps to the byte immediately after EmitDrop (where caller places EmitPass).
+void EmitCheckR0R1ThenSlotAndDrop(std::vector<uint8_t>& prog, uint32_t exp_r0, uint32_t exp_r1,
+                                  uint32_t slot, uint32_t exp_slot) {
+    std::vector<uint8_t> slot_tail;
+    EmitJmem(slot_tail, APF_JMEM_EQ, /*jump_if_true=*/false, /*jump_offs=*/1, slot, exp_slot);
+    EmitDrop(slot_tail);  // 1 B
+    std::vector<uint8_t> r1_tail;
+    r1_tail.push_back(MakeOpcode(EXT_OPCODE, 1, 0));
+    r1_tail.push_back(MOV_EXT_OPCODE);  // mov r0, r1 (2 B)
+    EmitJneImm(r1_tail, static_cast<uint32_t>(slot_tail.size()), exp_r1);
+    r1_tail.insert(r1_tail.end(), slot_tail.begin(), slot_tail.end());
+    EmitJneImm(prog, static_cast<uint32_t>(r1_tail.size()), exp_r0);
+    prog.insert(prog.end(), r1_tail.begin(), r1_tail.end());
+}
+
+void EmitMembit(std::vector<uint8_t>& prog, bool is_clear, uint32_t slot, uint32_t bit) {
+    prog.push_back(MakeOpcode(EXT_OPCODE, 2, is_clear ? 1u : 0u));
+    PushBe16(prog, static_cast<uint16_t>(MEMBIT_EXT_OPCODE_BASE + (slot << 5) + (bit & 31u)));
+}
+
 int RunProgram(const std::vector<uint8_t>& prog, std::vector<uint32_t>* ram_out = nullptr) {
     std::vector<uint32_t> ram(kRamLen / sizeof(uint32_t), 0);
     EXPECT_LE(prog.size(), kRamLen);
@@ -679,6 +700,97 @@ TEST(ApfNextTest, JmemDisassembly) {
                   "43: jmne        m[8], r0, 45",
                   "45: jmany       m[1], r0, 47",
                   "47: drop",
+              }));
+}
+
+TEST(ApfNextTest, MembitAllSlotsAndBits) {
+    for (uint32_t slot = 0; slot < 16; ++slot) {
+        for (uint32_t bit = 0; bit < 32; ++bit) {
+            const uint32_t mask = 1u << bit;
+            // Start from 0: setbit twice (idempotent), verify slot==mask and R0/R1 preserved.
+            {
+                std::vector<uint8_t> prog;
+                EmitV6Prologue(prog);
+                EmitLi(prog, 0, 0u);
+                EmitStm(prog, slot, 0);
+                EmitLi(prog, 0, 0xdeadbeefu);
+                EmitLi(prog, 1, 0xcafebabeu);
+                EmitMembit(prog, /*is_clear=*/false, slot, bit);
+                EmitMembit(prog, /*is_clear=*/false, slot, bit);
+                std::vector<uint8_t> tail;
+                EmitCheckR0R1ThenSlotAndDrop(tail, 0xdeadbeefu, 0xcafebabeu, slot, mask);
+                if (slot < 8) {
+                    EmitJmbit(prog, /*jump_if_set=*/false, static_cast<uint32_t>(tail.size()), slot,
+                              bit);
+                }
+                prog.insert(prog.end(), tail.begin(), tail.end());
+                EmitPass(prog);
+                EXPECT_EQ(RunProgram(prog), kDrop)
+                    << "setbit failed slot=" << slot << " bit=" << bit;
+            }
+
+            // Start from 0xFFFFFFFF: clrbit twice (idempotent), verify slot==~mask.
+            {
+                std::vector<uint8_t> prog;
+                EmitV6Prologue(prog);
+                EmitLi(prog, 0, 0xffffffffu);
+                EmitStm(prog, slot, 0);
+                EmitLi(prog, 0, 0x12345678u);
+                EmitLi(prog, 1, 0x9abcdef0u);
+                EmitMembit(prog, /*is_clear=*/true, slot, bit);
+                EmitMembit(prog, /*is_clear=*/true, slot, bit);
+                std::vector<uint8_t> tail;
+                EmitCheckR0R1ThenSlotAndDrop(tail, 0x12345678u, 0x9abcdef0u, slot, ~mask);
+                if (slot < 8) {
+                    EmitJmbit(prog, /*jump_if_set=*/true, static_cast<uint32_t>(tail.size()), slot,
+                              bit);
+                }
+                prog.insert(prog.end(), tail.begin(), tail.end());
+                EmitPass(prog);
+                EXPECT_EQ(RunProgram(prog), kDrop)
+                    << "clrbit failed slot=" << slot << " bit=" << bit;
+            }
+        }
+    }
+}
+
+TEST(ApfNextTest, MembitBoundaryOpcodesReturnException) {
+    for (uint32_t bad_ext : {61u, 511u, 1024u}) {
+        for (uint32_t r = 0; r < 2; ++r) {
+            std::vector<uint8_t> prog;
+            EmitV6Prologue(prog);
+            prog.push_back(MakeOpcode(EXT_OPCODE, 1, 0));
+            prog.push_back(EXCEPTIONBUFFER_EXT_OPCODE);
+            PushBe16(prog, 256);
+            if (bad_ext <= 0xffu) {
+                prog.push_back(MakeOpcode(EXT_OPCODE, 1, r));
+                prog.push_back(static_cast<uint8_t>(bad_ext));
+            } else {
+                prog.push_back(MakeOpcode(EXT_OPCODE, 2, r));
+                PushBe16(prog, static_cast<uint16_t>(bad_ext));
+            }
+            EmitDrop(prog);
+            ExpectException(prog);
+        }
+    }
+}
+
+TEST(ApfNextTest, MembitDisassembly) {
+    std::vector<uint8_t> prog;
+    EmitV6Prologue(prog);
+    EmitMembit(prog, /*is_clear=*/false, 0, 0);
+    EmitMembit(prog, /*is_clear=*/true, 7, 31);
+    EmitMembit(prog, /*is_clear=*/false, 3, 17);
+    EmitMembit(prog, /*is_clear=*/true, 15, 31);
+    EmitDrop(prog);
+    EXPECT_EQ(Disassemble(prog),
+              (std::vector<std::string>{
+                  "0: data        0,",
+                  "3: setbit      m[0], 0",
+                  "6: clrbit      m[7], 31",
+                  "9: setbit      m[3], 17",
+                  "12: clrbit      m[15], 31",
+                  "15: drop",
               }));
 }
 
