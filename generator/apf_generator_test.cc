@@ -609,6 +609,7 @@ TEST(ApfGeneratorTest, testArithmeticLoadsAndMemoryInstructions) {
         // Verify invalid operand cases return -1 and latch sticky error state
         auto err_gen = AllocGen();
         ASSERT_NE(err_gen, nullptr);
+        // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange): intentional invalid register
         EXPECT_EQ(apf_gen_add_ldh(err_gen.get(), static_cast<enum apf_register>(2), 12), -1);
         EXPECT_EQ(apf_gen_add_jbsne(err_gen.get(), APF_LABEL_DROP, max_jbs.data(), 2048), -1);
         EXPECT_EQ(apf_gen_add_ldm(err_gen.get(), APF_REG_R1, 16), -1);

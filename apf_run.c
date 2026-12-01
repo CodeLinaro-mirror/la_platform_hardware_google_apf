@@ -376,7 +376,6 @@ int main(int argc, char* argv[]) {
                 break;
             case OPT_AGE:
                 errno = 0;
-                filter_age_seconds = 0.0;
                 filter_age_seconds = strtod(optarg, NULL);
                 if (errno != 0 || filter_age_seconds <= 0.0) {
                     perror("Filter age must be a positive number.\n");
