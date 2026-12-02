@@ -33,7 +33,7 @@
 
 #define __unused __attribute__((unused))
 
-// The following of counter names must be maintained in sync with their Java equivalents in
+// The following counter names must be maintained in sync with their Java equivalents in
 // https://source.corp.google.com/h/googleplex-android/platform/superproject/main/+/main:packages/modules/NetworkStack/src/android/net/apf/ApfCounterTracker.java
 static const char* counter_name [] = {
     "RESERVED_OOB",  // Points to offset 0 from the end of the buffer (out-of-bounds)

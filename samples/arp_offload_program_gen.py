@@ -4,7 +4,7 @@ PROGRAM_TEMPLATE = "750010{}08060001080006040002AA300E3CAA0FBA06AA09BA07AA08BA08
 
 def generate_apf_program(mac_raw, ip_raw):
     """
-    Generates an APF program that support ARP offload
+    Generates an APF program that supports ARP offload
 
     Args:
         mac_raw (str): The MAC address (colon-separated hexadecimal values).
