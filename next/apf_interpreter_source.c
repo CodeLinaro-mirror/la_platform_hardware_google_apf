@@ -103,7 +103,7 @@ APF_STATIC_ASSERT(!(APF_MEMORY_ALLOCATION_GRANULARITY % offsetof(struct apf_ptr_
 #include "apf_dns.h"
 #include "apf_checksum.h"
 
-#define APF_VERSION 20261128
+#define APF_VERSION 20261201
 
 // User hook for interpreter debug tracing.
 #ifdef APF_TRACE_HOOK
@@ -1047,6 +1047,13 @@ static int do_apf_run(apf_context *ctx, struct apf_state *state) {
           case ALLOC_XMIT_OPCODE:
             if (reg_num) goto do_allocate; else goto do_transmit;
             break;
+          case JMBIT_OPCODE: {
+            const u8 sb = DECODE_U8();  // 2nd imm, at worst 5 bytes past prog_len
+            if (ctx->pc > ctx->program_len) return EXCEPTION;
+            const bool is_set = (ctx->mem.slot[sb >> 5] & (1u << (sb & 31))) != 0;
+            if (is_set == (reg_num != 0)) ctx->pc += imm;
+            break;
+          }
           default:  // Unknown opcode
             return EXCEPTION;  // Bail out
         }

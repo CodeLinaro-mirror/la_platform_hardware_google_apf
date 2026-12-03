@@ -1,6 +1,7 @@
 {
     "presubmit": [
         { "name": "NetworkStackTests" },
-        { "name": "apf_generator_test" }
+        { "name": "apf_generator_test" },
+        { "name": "apf_next_test" }
     ]
 }

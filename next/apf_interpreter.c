@@ -385,6 +385,16 @@ typedef union {
  */
 #define ALLOC_XMIT_OPCODE 28
 
+/* APFv8: Test a single bit in temporary memory slot m[0..7] and branch.
+ * Preserves R0 and R1.
+ *   Encoding: [JMBIT_OPCODE<<3 | jump_lf<<1 | R] [jump_offs (jump_lf B)] [u8 sb]
+ *   sb = (slot << 5) | bit   (slot in 0..7, bit in 0..31)
+ *   R=0: jump if bit is 0 (jnmbit);  R=1: jump if bit is 1 (jmbit).
+ *   3 bytes for near jumps (<= 255 B), 4 bytes for far jumps (<= 65535 B).
+ * e.g. "jmbit m[7], 1, label", "jnmbit m[0], 31, label"
+ */
+#define JMBIT_OPCODE 29
+
 /* ---------------------------------------------------------------------------------------------- */
 
 // Extended opcodes.
@@ -791,7 +801,7 @@ static int csum_and_return_dscp(u8* const pkt,
 }
 // End include of apf_checksum.h
 
-#define APF_VERSION 20261128
+#define APF_VERSION 20261201
 
 // User hook for interpreter debug tracing.
 #ifdef APF_TRACE_HOOK
@@ -1735,6 +1745,13 @@ static int do_apf_run(apf_context *ctx, struct apf_state *state) {
           case ALLOC_XMIT_OPCODE:
             if (reg_num) goto do_allocate; else goto do_transmit;
             break;
+          case JMBIT_OPCODE: {
+            const u8 sb = DECODE_U8();  // 2nd imm, at worst 5 bytes past prog_len
+            if (ctx->pc > ctx->program_len) return EXCEPTION;
+            const bool is_set = (ctx->mem.slot[sb >> 5] & (1u << (sb & 31))) != 0;
+            if (is_set == (reg_num != 0)) ctx->pc += imm;
+            break;
+          }
           default:  // Unknown opcode
             return EXCEPTION;  // Bail out
         }

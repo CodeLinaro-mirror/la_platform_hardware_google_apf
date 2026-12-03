@@ -258,6 +258,16 @@ typedef union {
  */
 #define ALLOC_XMIT_OPCODE 28
 
+/* APFv8: Test a single bit in temporary memory slot m[0..7] and branch.
+ * Preserves R0 and R1.
+ *   Encoding: [JMBIT_OPCODE<<3 | jump_lf<<1 | R] [jump_offs (jump_lf B)] [u8 sb]
+ *   sb = (slot << 5) | bit   (slot in 0..7, bit in 0..31)
+ *   R=0: jump if bit is 0 (jnmbit);  R=1: jump if bit is 1 (jmbit).
+ *   3 bytes for near jumps (<= 255 B), 4 bytes for far jumps (<= 65535 B).
+ * e.g. "jmbit m[7], 1, label", "jnmbit m[0], 31, label"
+ */
+#define JMBIT_OPCODE 29
+
 /* ---------------------------------------------------------------------------------------------- */
 
 // Extended opcodes.
