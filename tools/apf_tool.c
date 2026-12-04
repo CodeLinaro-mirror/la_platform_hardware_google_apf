@@ -11,6 +11,7 @@
 #include <string.h>
 #include <errno.h>
 #include <ctype.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -29,7 +30,7 @@
 // Converts a hex string like "010407" to a byte array
 static int hex_str_to_bytes(const char *hex_str, unsigned char *byte_array, size_t max_len) {
     size_t len = strlen(hex_str);
-    if (len & 1) return -1;
+    if ((len & 1) || (len / 2) > INT_MAX) return -1;
 
     size_t byte_count = 0;
     for (size_t i = 0; i < len; i += 2) {
@@ -39,7 +40,7 @@ static int hex_str_to_bytes(const char *hex_str, unsigned char *byte_array, size
         sscanf(&hex_str[i], "%2hhx", &byte_array[byte_count]);
         byte_count++;
     }
-    return byte_count;
+    return (int)byte_count;
 }
 
 // Parses a hex string into a dynamically allocated byte array.
@@ -74,7 +75,7 @@ static int parse_mac(const char *str, unsigned char *mac) {
 }
 
 // Helper to allocate and initialize a net-apf Netlink message with IFINDEX.
-static struct nl_msg *alloc_apf_msg(int family_id, int if_index, int cmd, int flags) {
+static struct nl_msg *alloc_apf_msg(int family_id, unsigned int if_index, int cmd, int flags) {
     struct nl_msg *msg = nlmsg_alloc_size(65536);
     if (!msg) return NULL;
 
@@ -197,7 +198,7 @@ int main(int argc, char **argv) {
     const char *command = argv[2];
     int ret = 0;
 
-    int if_index = if_nametoindex(if_name);
+    unsigned int if_index = if_nametoindex(if_name);
     if (if_index == 0) {
         perror("if_nametoindex");
         return 1;
