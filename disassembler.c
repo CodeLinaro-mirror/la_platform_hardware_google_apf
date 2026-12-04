@@ -86,6 +86,7 @@ static const char* opcode_names [] = {
     [JBSPTRMATCH_OPCODE] = NULL,
     [ALLOC_XMIT_OPCODE] = NULL,
     [JMBIT_OPCODE] = NULL,
+    [JMEM_OPCODE] = NULL,
 };
 
 static void print_jump_target(uint32_t target, uint32_t program_len) {
@@ -361,6 +362,9 @@ disas_ret apf_disassemble(const uint8_t* program, uint32_t program_len, uint32_t
             } else if (imm >= STM_EXT_OPCODE && imm < (STM_EXT_OPCODE + MEMORY_ITEMS)) {
                 print_opcode("stm");
                 bprintf("m[%u], r%d", imm - STM_EXT_OPCODE, reg_num);
+            } else if (imm >= MEMBIT_EXT_OPCODE_BASE && imm < MEMBIT_EXT_OPCODE_END) {
+                print_opcode(reg_num ? "clrbit" : "setbit");
+                bprintf("m[%u], %u", (imm >> 5) & 15u, imm & 31u);
             } else switch (imm) {
                 case NOT_EXT_OPCODE:
                     print_opcode("not");
@@ -635,6 +639,29 @@ disas_ret apf_disassemble(const uint8_t* program, uint32_t program_len, uint32_t
             const uint8_t sb = DECODE_IMM(1);
             print_opcode(reg_num ? "jmbit" : "jnmbit");
             bprintf("m[%u], %u, ", sb >> 5, sb & 31u);
+            print_jump_target(*ptr2pc + imm, program_len);
+            break;
+        }
+        case JMEM_OPCODE: {
+            static const char * const jmem_names[5][2] = {
+                { "jmne",   "jmeq"  },
+                { "jmle",   "jmgt"  },
+                { "jmnone", "jmany" },
+                { "jmge",   "jmlt"  },
+                { "jmnall", "jmall" },
+            };
+            const uint8_t ctrl = DECODE_IMM(1);
+            const uint32_t slot = ctrl >> 4;
+            const uint32_t op = (ctrl >> 2) & 3u;
+            const uint32_t vlf = ctrl & 3u;
+            print_opcode(jmem_names[op + (op == APF_JMEM_LT_ALL && vlf != 0)][reg_num]);
+            if (vlf) {
+                const uint32_t val_len = ((vlf + 1u) >> 2) + vlf;
+                const uint32_t val = DECODE_IMM(val_len);
+                bprintf(op >= APF_JMEM_ANY ? "m[%u], 0x%x, " : "m[%u], %u, ", slot, val);
+            } else {
+                bprintf("m[%u], r0, ", slot);
+            }
             print_jump_target(*ptr2pc + imm, program_len);
             break;
         }

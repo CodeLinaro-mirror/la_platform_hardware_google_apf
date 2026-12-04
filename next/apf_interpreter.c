@@ -395,6 +395,33 @@ typedef union {
  */
 #define JMBIT_OPCODE 29
 
+/* APFv8: Compare temporary memory slot m[0..15] against R0 or a u8/be16/be32
+ * immediate and branch. Preserves R0 and R1.
+ *   Encoding: [JMEM_OPCODE<<3 | jump_lf<<1 | R] [jump_offs (jump_lf B)] [u8 ctrl] [y (val_lf B)]
+ *   ctrl = (slot << 4) | (op << 2) | val_lf
+ *     slot   (bits 4..7): m[0..15]
+ *     val_lf (bits 0..1): APF_JMEM_VAL_R0   (0: y = R0,   0 B)
+ *                         APF_JMEM_VAL_U8   (1: y = u8,   1 B)
+ *                         APF_JMEM_VAL_BE16 (2: y = be16, 2 B)
+ *                         APF_JMEM_VAL_BE32 (3: y = be32, 4 B)
+ *     op     (bits 2..3): APF_JMEM_EQ     (0: v == y;       R=1 jmeq,  R=0 jmne)
+ *                         APF_JMEM_GT     (1: v > y;        R=1 jmgt,  R=0 jmle)
+ *                         APF_JMEM_ANY    (2: (v & y) != 0; R=1 jmany, R=0 jmnone)
+ *                         APF_JMEM_LT_ALL (3: val_lf == 0 -> v < R0;       R=1 jmlt,  R=0 jmge
+ *                                             val_lf != 0 -> (v & y) == y; R=1 jmall, R=0 jmnall)
+ * e.g. "jmeq m[0], 0, label", "jmlt m[14], r0, label", "jmany m[5], 0x7000, label",
+ *      "jmnall m[7], 0x3, label"
+ */
+#define JMEM_OPCODE       30
+#define APF_JMEM_EQ       0
+#define APF_JMEM_GT       1
+#define APF_JMEM_ANY      2
+#define APF_JMEM_LT_ALL   3
+#define APF_JMEM_VAL_R0   0
+#define APF_JMEM_VAL_U8   1
+#define APF_JMEM_VAL_BE16 2
+#define APF_JMEM_VAL_BE32 3
+
 /* ---------------------------------------------------------------------------------------------- */
 
 // Extended opcodes.
@@ -554,6 +581,18 @@ typedef union {
  * e.g. "settimer delay=r0, precision=r1", "cleartimer"
  */
 #define SETTIMER_EXT_OPCODE 60
+
+/* APFv8: Set or clear a single bit in temporary memory slot m[0..15].
+ * Preserves R0 and R1.
+ *   Encoding: [EXT_OPCODE<<3 | 2<<1 | R] [be16 imm]  (3 bytes)
+ *   imm = MEMBIT_EXT_OPCODE_BASE + (slot << 5) + bit  (512..1023)
+ *     slot in 0..15, bit in 0..31
+ *   R=0 (setbit): m[slot] |=  (1u << bit)
+ *   R=1 (clrbit): m[slot] &= ~(1u << bit)
+ * e.g. "setbit m[0], 5", "clrbit m[7], 1", "setbit m[15], 31"
+ */
+#define MEMBIT_EXT_OPCODE_BASE 512
+#define MEMBIT_EXT_OPCODE_END  1024
 
 // This extended opcode is used to implement PKTDATACOPY_OPCODE
 #define PKTDATACOPYIMM_EXT_OPCODE 65536
@@ -801,7 +840,7 @@ static int csum_and_return_dscp(u8* const pkt,
 }
 // End include of apf_checksum.h
 
-#define APF_VERSION 20261201
+#define APF_VERSION 20261203
 
 // User hook for interpreter debug tracing.
 #ifdef APF_TRACE_HOOK
@@ -1213,6 +1252,12 @@ static inline u8 read_packet_u8(apf_context *ctx, u32 ofs) {
     return ctx->packet[ofs];
 }
 
+APF_STATIC_ASSERT(APF_JMEM_EQ == 0 && APF_JMEM_GT == 1 &&
+                  APF_JMEM_ANY == 2 && APF_JMEM_LT_ALL == 3 &&
+                  APF_JMEM_VAL_R0 == 0 && APF_JMEM_VAL_U8 == 1 &&
+                  APF_JMEM_VAL_BE16 == 2 && APF_JMEM_VAL_BE32 == 3);
+APF_STATIC_ASSERT(MEMBIT_EXT_OPCODE_BASE == 512 && MEMBIT_EXT_OPCODE_END == 1024);
+
 static int do_apf_run(apf_context *ctx, struct apf_state *state) {
 // Is offset within ram bounds?
 #define IN_RAM_BOUNDS(p) (ENFORCE_UNSIGNED(p) && (p) < ctx->ram_len)
@@ -1462,6 +1507,10 @@ static int do_apf_run(apf_context *ctx, struct apf_state *state) {
                 REG = ctx->mem.slot[imm - LDM_EXT_OPCODE];
             } else if (imm >= STM_EXT_OPCODE && imm < (STM_EXT_OPCODE + MEMORY_ITEMS)) {
                 ctx->mem.slot[imm - STM_EXT_OPCODE] = REG;
+            } else if ((imm >> 9) == 1u) {
+                const u32 mask = 1u << (imm & 31u);
+                u32 *const slot = &ctx->mem.slot[(imm >> 5) & 15u];
+                if (reg_num) *slot &= ~mask; else *slot |= mask;
             } else switch (imm) {
               case NOT_EXT_OPCODE: REG = ~REG;      break;
               case NEG_EXT_OPCODE: REG = -REG;      break;
@@ -1745,11 +1794,38 @@ static int do_apf_run(apf_context *ctx, struct apf_state *state) {
           case ALLOC_XMIT_OPCODE:
             if (reg_num) goto do_allocate; else goto do_transmit;
             break;
-          case JMBIT_OPCODE: {
-            const u8 sb = DECODE_U8();  // 2nd imm, at worst 5 bytes past prog_len
+          case JMBIT_OPCODE:
+          case JMEM_OPCODE: {
+            const u8 ctrl = DECODE_U8();  // at worst 5 bytes past prog_len
+            const bool is_bit = (opcode == JMBIT_OPCODE);
+            u32 v = ctx->mem.slot[ctrl >> (is_bit ? 5 : 4)];
+            u32 y, op;
+            bool cond;
+            if (is_bit) {
+                y = 1u << (ctrl & 31);
+                op = APF_JMEM_ANY;
+            } else {
+                const u32 vlf = ctrl & 3u;
+                op = (ctrl >> 2) & 3u;
+                // 0 -> R0, 1 -> u8, 2 -> be16, 3 -> be32 (at worst 9 bytes past prog_len)
+                if (vlf) {
+                    y = decode_imm(ctx, ((vlf + 1u) >> 2) + vlf);
+                } else {
+                    y = ctx->R[0];
+                    if (op == APF_JMEM_LT_ALL) {
+                        u32 t = v;
+                        v = y;
+                        y = t;
+                        op = APF_JMEM_GT;
+                    }
+                }
+            }
             if (ctx->pc > ctx->program_len) return EXCEPTION;
-            const bool is_set = (ctx->mem.slot[sb >> 5] & (1u << (sb & 31))) != 0;
-            if (is_set == (reg_num != 0)) ctx->pc += imm;
+            if (op >= APF_JMEM_ANY) v &= y;
+            cond = op == APF_JMEM_GT  ? (v > y)
+                 : op == APF_JMEM_ANY ? (v != 0)
+                                      : (v == y);
+            if (cond == (reg_num != 0)) ctx->pc += imm;
             break;
           }
           default:  // Unknown opcode

@@ -155,6 +155,67 @@ void EmitJmbit(std::vector<uint8_t>& prog, bool jump_if_set, uint32_t jump_offs,
     prog.push_back(sb);
 }
 
+void EmitJmemHeader(std::vector<uint8_t>& prog, bool jump_if_true, uint32_t jump_offs) {
+    if (jump_offs == 0) {
+        prog.push_back(MakeOpcode(JMEM_OPCODE, 0, jump_if_true ? 1u : 0u));
+    } else if (jump_offs <= 0xffu) {
+        prog.push_back(MakeOpcode(JMEM_OPCODE, 1, jump_if_true ? 1u : 0u));
+        prog.push_back(static_cast<uint8_t>(jump_offs));
+    } else if (jump_offs <= 0xffffu) {
+        prog.push_back(MakeOpcode(JMEM_OPCODE, 2, jump_if_true ? 1u : 0u));
+        PushBe16(prog, static_cast<uint16_t>(jump_offs));
+    } else {
+        prog.push_back(MakeOpcode(JMEM_OPCODE, 3, jump_if_true ? 1u : 0u));
+        PushBe32(prog, jump_offs);
+    }
+}
+
+void EmitJmem(std::vector<uint8_t>& prog, uint32_t op, bool jump_if_true, uint32_t jump_offs,
+              uint32_t slot, uint32_t val, int force_val_lf = -1) {
+    const uint32_t vlf = (force_val_lf >= 0) ? static_cast<uint32_t>(force_val_lf)
+                         : (val <= 0xffu)    ? APF_JMEM_VAL_U8
+                         : (val <= 0xffffu)  ? APF_JMEM_VAL_BE16
+                                             : APF_JMEM_VAL_BE32;
+    const uint8_t ctrl = static_cast<uint8_t>((slot << 4) | (op << 2) | vlf);
+    EmitJmemHeader(prog, jump_if_true, jump_offs);
+    prog.push_back(ctrl);
+    if (vlf == APF_JMEM_VAL_U8) {
+        prog.push_back(static_cast<uint8_t>(val));
+    } else if (vlf == APF_JMEM_VAL_BE16) {
+        PushBe16(prog, static_cast<uint16_t>(val));
+    } else if (vlf == APF_JMEM_VAL_BE32) {
+        PushBe32(prog, val);
+    }
+}
+
+void EmitJmemR0(std::vector<uint8_t>& prog, uint32_t op, bool jump_if_true, uint32_t jump_offs,
+                uint32_t slot) {
+    const uint8_t ctrl = static_cast<uint8_t>((slot << 4) | (op << 2) | APF_JMEM_VAL_R0);
+    EmitJmemHeader(prog, jump_if_true, jump_offs);
+    prog.push_back(ctrl);
+}
+
+// Appends checks verifying R0 == exp_r0, R1 == exp_r1, and m[slot] == exp_slot, then EmitDrop.
+// Any mismatch jumps to the byte immediately after EmitDrop (where caller places EmitPass).
+void EmitCheckR0R1ThenSlotAndDrop(std::vector<uint8_t>& prog, uint32_t exp_r0, uint32_t exp_r1,
+                                  uint32_t slot, uint32_t exp_slot) {
+    std::vector<uint8_t> slot_tail;
+    EmitJmem(slot_tail, APF_JMEM_EQ, /*jump_if_true=*/false, /*jump_offs=*/1, slot, exp_slot);
+    EmitDrop(slot_tail);  // 1 B
+    std::vector<uint8_t> r1_tail;
+    r1_tail.push_back(MakeOpcode(EXT_OPCODE, 1, 0));
+    r1_tail.push_back(MOV_EXT_OPCODE);  // mov r0, r1 (2 B)
+    EmitJneImm(r1_tail, static_cast<uint32_t>(slot_tail.size()), exp_r1);
+    r1_tail.insert(r1_tail.end(), slot_tail.begin(), slot_tail.end());
+    EmitJneImm(prog, static_cast<uint32_t>(r1_tail.size()), exp_r0);
+    prog.insert(prog.end(), r1_tail.begin(), r1_tail.end());
+}
+
+void EmitMembit(std::vector<uint8_t>& prog, bool is_clear, uint32_t slot, uint32_t bit) {
+    prog.push_back(MakeOpcode(EXT_OPCODE, 2, is_clear ? 1u : 0u));
+    PushBe16(prog, static_cast<uint16_t>(MEMBIT_EXT_OPCODE_BASE + (slot << 5) + (bit & 31u)));
+}
+
 int RunProgram(const std::vector<uint8_t>& prog, std::vector<uint32_t>* ram_out = nullptr) {
     std::vector<uint32_t> ram(kRamLen / sizeof(uint32_t), 0);
     EXPECT_LE(prog.size(), kRamLen);
@@ -358,6 +419,378 @@ TEST(ApfNextTest, JmbitDisassembly) {
                   "3: jmbit       m[7], 1, 8",
                   "6: jnmbit      m[0], 31, 8",
                   "8: drop",
+              }));
+}
+
+TEST(ApfNextTest, JmemAllOpsSlotsAndWidths) {
+    struct Case {
+        uint32_t v;
+        uint32_t y;
+    };
+    const Case cases[] = {
+        {0u, 0u},
+        {1u, 0u},
+        {0u, 1u},
+        {1u, 1u},
+        {0x55u, 0xaau},
+        {0x55u, 0x55u},
+        {0xffu, 0x0fu},
+        {0x0fu, 0xffu},
+        {0x00ffu, 0x0100u},
+        {0x0100u, 0x0100u},
+        {0x0101u, 0x0100u},
+        {0xa55au, 0x0550u},
+        {0x0000ffffu, 0x00010000u},
+        {0x00010000u, 0x0000ffffu},
+        {0x12345678u, 0x12345678u},
+        {0x7fffffffu, 0x80000000u},
+        {0x80000000u, 0x7fffffffu},
+        {0x80000000u, 0x80000000u},
+        {0xfffffffeu, 0xffffffffu},
+        {0xffffffffu, 0xfffffffeu},
+        {0xffffffffu, 0xffffffffu},
+        {0xffffffffu, 0u},
+        {0u, 0xffffffffu},
+    };
+
+    auto eval_imm = [](uint32_t op, uint32_t v, uint32_t y) -> bool {
+        switch (op) {
+            case APF_JMEM_EQ: return v == y;
+            case APF_JMEM_GT: return v > y;
+            case APF_JMEM_ANY: return (v & y) != 0;
+            case APF_JMEM_LT_ALL: return (v & y) == y;
+            default: return false;
+        }
+    };
+
+    // Exercise every (op, polarity, u8/be16/be32 immediate case) across slots, plus verify
+    // R0/R1 preservation.
+    uint32_t slot_idx = 0;
+    for (uint32_t op = 0; op < 4; ++op) {
+        for (const auto& c : cases) {
+            const uint32_t slot = (slot_idx++) & 15u;
+            const bool cond = eval_imm(op, c.v, c.y);
+            for (int r = 0; r < 2; ++r) {
+                const bool jump_if_true = (r != 0);
+                const bool expect_jump = (cond == jump_if_true);
+                std::vector<uint8_t> prog;
+                EmitV6Prologue(prog);
+                EmitLi(prog, 0, c.v);
+                EmitStm(prog, slot, 0);
+                EmitLi(prog, 0, 0x11223344u);
+                EmitLi(prog, 1, 0x55667788u);
+                EmitJmem(prog, op, jump_if_true, /*jump_offs=*/1, slot, c.y);
+                if (expect_jump) {
+                    EmitPass(prog);
+                    EmitCheckR0R1AndDrop(prog, 0x11223344u, 0x55667788u);
+                    EmitPass(prog);
+                } else {
+                    EmitDrop(prog);
+                    EmitPass(prog);
+                }
+                EXPECT_EQ(RunProgram(prog), kDrop)
+                    << "imm op=" << op << " r=" << r << " slot=" << slot
+                    << " v=0x" << std::hex << c.v << " y=0x" << c.y;
+            }
+        }
+    }
+
+    // Exercise every (op, polarity, R0 32-bit boundary case), including op==3 (LT/GE)
+    // and full R0/R1 preservation.
+    auto eval_reg = [](uint32_t op, uint32_t v, uint32_t y) -> bool {
+        switch (op) {
+            case APF_JMEM_EQ: return v == y;
+            case APF_JMEM_GT: return v > y;
+            case APF_JMEM_ANY: return (v & y) != 0;
+            case APF_JMEM_LT_ALL: return v < y;
+            default: return false;
+        }
+    };
+
+    for (uint32_t op = 0; op < 4; ++op) {
+        for (const auto& c : cases) {
+            const uint32_t slot = (slot_idx++) & 15u;
+            const bool cond = eval_reg(op, c.v, c.y);
+            const uint32_t sentinel = 0x31415926u;
+            for (int r = 0; r < 2; ++r) {
+                const bool jump_if_true = (r != 0);
+                const bool expect_jump = (cond == jump_if_true);
+                std::vector<uint8_t> prog;
+                EmitV6Prologue(prog);
+                EmitLi(prog, 0, c.v);
+                EmitStm(prog, slot, 0);
+                EmitLi(prog, 0, c.y);
+                EmitLi(prog, 1, sentinel);
+                EmitJmemR0(prog, op, jump_if_true, /*jump_offs=*/1, slot);
+                if (expect_jump) {
+                    EmitPass(prog);
+                    EmitCheckR0R1AndDrop(prog, c.y, sentinel);
+                    EmitPass(prog);
+                } else {
+                    EmitDrop(prog);
+                    EmitPass(prog);
+                }
+                EXPECT_EQ(RunProgram(prog), kDrop)
+                    << "r0 op=" << op << " r=" << r << " slot=" << slot
+                    << " v=0x" << std::hex << c.v << " y=0x" << c.y;
+            }
+        }
+    }
+
+    // Explicitly check all 16 slots m[0..15] across R0, u8, non-minimal be16, and non-minimal be32
+    // for y=0x42.
+    for (uint32_t slot = 0; slot < 16; ++slot) {
+        for (int vlf = APF_JMEM_VAL_U8; vlf <= APF_JMEM_VAL_BE32; ++vlf) {
+            std::vector<uint8_t> prog;
+            EmitV6Prologue(prog);
+            EmitLi(prog, 0, 0x42u);
+            EmitStm(prog, slot, 0);
+            EmitJmem(prog, APF_JMEM_EQ, /*jump_if_true=*/true, /*jump_offs=*/1, slot, 0x42u, vlf);
+            EmitPass(prog);
+            EmitDrop(prog);
+            EXPECT_EQ(RunProgram(prog), kDrop) << "slot=" << slot << " vlf=" << vlf;
+        }
+        std::vector<uint8_t> prog;
+        EmitV6Prologue(prog);
+        EmitLi(prog, 0, 0x42u);
+        EmitStm(prog, slot, 0);
+        EmitJmemR0(prog, APF_JMEM_EQ, /*jump_if_true=*/true, /*jump_offs=*/1, slot);
+        EmitPass(prog);
+        EmitDrop(prog);
+        EXPECT_EQ(RunProgram(prog), kDrop) << "slot=" << slot << " r0";
+    }
+}
+
+TEST(ApfNextTest, JmemNamedSlotsAndJumpVariants) {
+    // Check pre-populated named slots m[8] (apf_version, direct be32 immediate), m[12] (ram_len),
+    // m[14] (packet_size, immediate + R0 LT check), plus zero jump_offs, far jump (>255 B),
+    // backward jump, and cnt_and_drop target.
+    {
+        const uint32_t* versions = apf_supported_versions();
+        uint32_t latest_version = 0;
+        for (size_t i = 0; versions[i] != 0; ++i) latest_version = versions[i];
+        ASSERT_GT(latest_version, 6100u);
+
+        // apf_enable() rounds sizeof(struct apf_state) + kRamLen up to a multiple of
+        // APF_MEMORY_ALLOCATION_GRANULARITY (so m[12] is 2052 on 32-bit vs 2048 on 64-bit).
+        std::vector<uint8_t> probe;
+        EmitV6Prologue(probe);
+        struct apf_state* probe_state = apf_session_create(
+            nullptr, probe.data(), static_cast<uint32_t>(probe.size()), kRamLen);
+        ASSERT_NE(probe_state, nullptr);
+        const uint32_t actual_ram_len = apf_session_get_ram_size(probe_state);
+        apf_session_destroy(probe_state);
+        ASSERT_GE(actual_ram_len, kRamLen);
+
+        std::vector<uint8_t> prog;
+        EmitV6Prologue(prog);
+        // Build the post-check prefix so every failed check jumps directly to the PASS padding.
+        std::vector<uint8_t> checks;
+        EmitJmem(checks, APF_JMEM_EQ, /*jump_if_true=*/true, /*jump_offs=*/0, 14,
+                 sizeof(kTestPacket));  // zero-length jump offset falls through
+        EmitJmemR0(checks, APF_JMEM_LT_ALL, /*jump_if_true=*/true, /*jump_offs=*/300, 14);
+        std::vector<uint8_t> check_pkt;
+        EmitJmem(check_pkt, APF_JMEM_EQ, /*jump_if_true=*/false,
+                 static_cast<uint32_t>(checks.size()), 14, sizeof(kTestPacket));
+        std::vector<uint8_t> check_ram;
+        EmitJmem(check_ram, APF_JMEM_EQ, /*jump_if_true=*/false,
+                 static_cast<uint32_t>(check_pkt.size() + checks.size()), 12, actual_ram_len);
+        EmitLi(prog, 0, sizeof(kTestPacket) + 1u);
+        EmitJmem(prog, APF_JMEM_EQ, /*jump_if_true=*/false,
+                 static_cast<uint32_t>(check_ram.size() + check_pkt.size() + checks.size()), 8,
+                 latest_version);
+        prog.insert(prog.end(), check_ram.begin(), check_ram.end());
+        prog.insert(prog.end(), check_pkt.begin(), check_pkt.end());
+        prog.insert(prog.end(), checks.begin(), checks.end());
+        // Far jump (jmlt m[14], r0) skips all 300 PASS bytes to cnt_and_drop[cnt=12].
+        for (int i = 0; i < 300; ++i) EmitPass(prog);
+        // Jump directly to cnt_and_drop[cnt=12]: 1 byte left (EmitPass) + (12<<1 | 1).
+        EmitJmem(prog, APF_JMEM_LT_ALL, /*jump_if_true=*/true, /*jump_offs=*/1 + (12u << 1 | 1u),
+                 14, sizeof(kTestPacket));
+        EmitPass(prog);
+        std::vector<uint32_t> ram;
+        EXPECT_EQ(RunProgram(prog, &ram), kDrop);
+        EXPECT_EQ(ReadCounter(ram, 12), 1u);
+    }
+
+    // Backward jump loop counting m[0] down from 3 to 0.
+    {
+        std::vector<uint8_t> prog;
+        EmitV6Prologue(prog);
+        EmitLi(prog, 0, 3u);
+        EmitStm(prog, 0, 0);
+        EmitLi(prog, 1, 0u);
+        const size_t loop_pc = prog.size();
+        prog.push_back(MakeOpcode(ADD_OPCODE, 1, 1));
+        prog.push_back(1);  // add r1, 1
+        EmitLdm(prog, 0, 0);
+        prog.push_back(MakeOpcode(ADD_OPCODE, 1, 0));
+        prog.push_back(0xffu);  // add r0, -1
+        EmitStm(prog, 0, 0);
+        // len_field=3 (4 B jump_offs) + 1 B opcode + 1 B ctrl + 1 B u8 (val=0) = 7 B.
+        const uint32_t back_offs = static_cast<uint32_t>(loop_pc - (prog.size() + 7));
+        EmitJmem(prog, APF_JMEM_GT, /*jump_if_true=*/true, back_offs, 0, 0u);
+        prog.push_back(MakeOpcode(EXT_OPCODE, 1, 0));
+        prog.push_back(MOV_EXT_OPCODE);  // mov r0, r1
+        EmitJneImm(prog, 1, 3);
+        EmitDrop(prog);
+        EmitPass(prog);
+        EXPECT_EQ(RunProgram(prog), kDrop);
+    }
+}
+
+TEST(ApfNextTest, JmemTruncatedReturnsException) {
+    auto expect_exception = [](const std::vector<uint8_t>& tail) {
+        std::vector<uint8_t> prog;
+        EmitV6Prologue(prog);
+        prog.push_back(MakeOpcode(EXT_OPCODE, 1, 0));
+        prog.push_back(EXCEPTIONBUFFER_EXT_OPCODE);
+        PushBe16(prog, 256);
+        prog.insert(prog.end(), tail.begin(), tail.end());
+        ExpectException(prog);
+    };
+
+    // Missing ctrl byte (jump_offs=1 would jump to DROP if not trapped).
+    expect_exception({MakeOpcode(JMEM_OPCODE, 1, 1), 1});
+    // val_lf=APF_JMEM_VAL_U8 (1) missing its 1 B immediate.
+    expect_exception({MakeOpcode(JMEM_OPCODE, 1, 1), 1, static_cast<uint8_t>(APF_JMEM_VAL_U8)});
+    // val_lf=APF_JMEM_VAL_BE16 (2) missing 2 B / 1 B.
+    expect_exception({MakeOpcode(JMEM_OPCODE, 1, 1), 1, static_cast<uint8_t>(APF_JMEM_VAL_BE16)});
+    expect_exception(
+        {MakeOpcode(JMEM_OPCODE, 1, 1), 1, static_cast<uint8_t>(APF_JMEM_VAL_BE16), 0x12});
+    // val_lf=APF_JMEM_VAL_BE32 (3) missing 4 B / 3 B / 2 B / 1 B.
+    expect_exception({MakeOpcode(JMEM_OPCODE, 1, 1), 1, static_cast<uint8_t>(APF_JMEM_VAL_BE32)});
+    expect_exception(
+        {MakeOpcode(JMEM_OPCODE, 1, 1), 1, static_cast<uint8_t>(APF_JMEM_VAL_BE32), 0x12});
+    expect_exception(
+        {MakeOpcode(JMEM_OPCODE, 1, 1), 1, static_cast<uint8_t>(APF_JMEM_VAL_BE32), 0x12, 0x34});
+    expect_exception({MakeOpcode(JMEM_OPCODE, 1, 1), 1, static_cast<uint8_t>(APF_JMEM_VAL_BE32),
+                      0x12, 0x34, 0x56});
+}
+
+TEST(ApfNextTest, JmemDisassembly) {
+    std::vector<uint8_t> prog;
+    EmitV6Prologue(prog);                                                         // 0..3
+    EmitJmem(prog, APF_JMEM_EQ, true, 0, 0, 0u);                                  // 3..6   -> 6
+    EmitJmem(prog, APF_JMEM_EQ, false, 1, 1, 42u);                                // 6..10  -> 11
+    EmitJmem(prog, APF_JMEM_GT, true, 1, 15, 1000u);                              // 10..15 -> 16
+    EmitJmem(prog, APF_JMEM_GT, false, 1, 9, 0x12345678u);                        // 15..22 -> 23
+    EmitJmemR0(prog, APF_JMEM_LT_ALL, true, 1, 14);                               // 22..25 -> 26
+    EmitJmemR0(prog, APF_JMEM_LT_ALL, false, 0, 14);                              // 25..27 -> 27
+    EmitJmem(prog, APF_JMEM_ANY, true, 0, 7, 2u);                                 // 27..30 -> 30
+    EmitJmem(prog, APF_JMEM_ANY, false, 0, 2, 0xff00u);                           // 30..34 -> 34
+    EmitJmem(prog, APF_JMEM_LT_ALL, true, 0, 5, 0x80004400u);                     // 34..40 -> 40
+    EmitJmem(prog, APF_JMEM_LT_ALL, false, 0, 7, 3u);                             // 40..43 -> 43
+    EmitJmemR0(prog, APF_JMEM_EQ, false, 0, 8);                                   // 43..45 -> 45
+    EmitJmemR0(prog, APF_JMEM_ANY, true, 0, 1);                                   // 45..47 -> 47
+    EmitDrop(prog);                                                               // 47..48
+    EXPECT_EQ(Disassemble(prog),
+              (std::vector<std::string>{
+                  "0: data        0,",
+                  "3: jmeq        m[0], 0, 6",
+                  "6: jmne        m[1], 42, 11",
+                  "10: jmgt        m[15], 1000, 16",
+                  "15: jmle        m[9], 305419896, 23",
+                  "22: jmlt        m[14], r0, 26",
+                  "25: jmge        m[14], r0, 27",
+                  "27: jmany       m[7], 0x2, 30",
+                  "30: jmnone      m[2], 0xff00, 34",
+                  "34: jmall       m[5], 0x80004400, 40",
+                  "40: jmnall      m[7], 0x3, 43",
+                  "43: jmne        m[8], r0, 45",
+                  "45: jmany       m[1], r0, 47",
+                  "47: drop",
+              }));
+}
+
+TEST(ApfNextTest, MembitAllSlotsAndBits) {
+    for (uint32_t slot = 0; slot < 16; ++slot) {
+        for (uint32_t bit = 0; bit < 32; ++bit) {
+            const uint32_t mask = 1u << bit;
+            // Start from 0: setbit twice (idempotent), verify slot==mask and R0/R1 preserved.
+            {
+                std::vector<uint8_t> prog;
+                EmitV6Prologue(prog);
+                EmitLi(prog, 0, 0u);
+                EmitStm(prog, slot, 0);
+                EmitLi(prog, 0, 0xdeadbeefu);
+                EmitLi(prog, 1, 0xcafebabeu);
+                EmitMembit(prog, /*is_clear=*/false, slot, bit);
+                EmitMembit(prog, /*is_clear=*/false, slot, bit);
+                std::vector<uint8_t> tail;
+                EmitCheckR0R1ThenSlotAndDrop(tail, 0xdeadbeefu, 0xcafebabeu, slot, mask);
+                if (slot < 8) {
+                    EmitJmbit(prog, /*jump_if_set=*/false, static_cast<uint32_t>(tail.size()), slot,
+                              bit);
+                }
+                prog.insert(prog.end(), tail.begin(), tail.end());
+                EmitPass(prog);
+                EXPECT_EQ(RunProgram(prog), kDrop)
+                    << "setbit failed slot=" << slot << " bit=" << bit;
+            }
+
+            // Start from 0xFFFFFFFF: clrbit twice (idempotent), verify slot==~mask.
+            {
+                std::vector<uint8_t> prog;
+                EmitV6Prologue(prog);
+                EmitLi(prog, 0, 0xffffffffu);
+                EmitStm(prog, slot, 0);
+                EmitLi(prog, 0, 0x12345678u);
+                EmitLi(prog, 1, 0x9abcdef0u);
+                EmitMembit(prog, /*is_clear=*/true, slot, bit);
+                EmitMembit(prog, /*is_clear=*/true, slot, bit);
+                std::vector<uint8_t> tail;
+                EmitCheckR0R1ThenSlotAndDrop(tail, 0x12345678u, 0x9abcdef0u, slot, ~mask);
+                if (slot < 8) {
+                    EmitJmbit(prog, /*jump_if_set=*/true, static_cast<uint32_t>(tail.size()), slot,
+                              bit);
+                }
+                prog.insert(prog.end(), tail.begin(), tail.end());
+                EmitPass(prog);
+                EXPECT_EQ(RunProgram(prog), kDrop)
+                    << "clrbit failed slot=" << slot << " bit=" << bit;
+            }
+        }
+    }
+}
+
+TEST(ApfNextTest, MembitBoundaryOpcodesReturnException) {
+    for (uint32_t bad_ext : {61u, 511u, 1024u}) {
+        for (uint32_t r = 0; r < 2; ++r) {
+            std::vector<uint8_t> prog;
+            EmitV6Prologue(prog);
+            prog.push_back(MakeOpcode(EXT_OPCODE, 1, 0));
+            prog.push_back(EXCEPTIONBUFFER_EXT_OPCODE);
+            PushBe16(prog, 256);
+            if (bad_ext <= 0xffu) {
+                prog.push_back(MakeOpcode(EXT_OPCODE, 1, r));
+                prog.push_back(static_cast<uint8_t>(bad_ext));
+            } else {
+                prog.push_back(MakeOpcode(EXT_OPCODE, 2, r));
+                PushBe16(prog, static_cast<uint16_t>(bad_ext));
+            }
+            EmitDrop(prog);
+            ExpectException(prog);
+        }
+    }
+}
+
+TEST(ApfNextTest, MembitDisassembly) {
+    std::vector<uint8_t> prog;
+    EmitV6Prologue(prog);
+    EmitMembit(prog, /*is_clear=*/false, 0, 0);
+    EmitMembit(prog, /*is_clear=*/true, 7, 31);
+    EmitMembit(prog, /*is_clear=*/false, 3, 17);
+    EmitMembit(prog, /*is_clear=*/true, 15, 31);
+    EmitDrop(prog);
+    EXPECT_EQ(Disassemble(prog),
+              (std::vector<std::string>{
+                  "0: data        0,",
+                  "3: setbit      m[0], 0",
+                  "6: clrbit      m[7], 31",
+                  "9: setbit      m[3], 17",
+                  "12: clrbit      m[15], 31",
+                  "15: drop",
               }));
 }
 

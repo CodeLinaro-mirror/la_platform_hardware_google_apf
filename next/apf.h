@@ -268,6 +268,33 @@ typedef union {
  */
 #define JMBIT_OPCODE 29
 
+/* APFv8: Compare temporary memory slot m[0..15] against R0 or a u8/be16/be32
+ * immediate and branch. Preserves R0 and R1.
+ *   Encoding: [JMEM_OPCODE<<3 | jump_lf<<1 | R] [jump_offs (jump_lf B)] [u8 ctrl] [y (val_lf B)]
+ *   ctrl = (slot << 4) | (op << 2) | val_lf
+ *     slot   (bits 4..7): m[0..15]
+ *     val_lf (bits 0..1): APF_JMEM_VAL_R0   (0: y = R0,   0 B)
+ *                         APF_JMEM_VAL_U8   (1: y = u8,   1 B)
+ *                         APF_JMEM_VAL_BE16 (2: y = be16, 2 B)
+ *                         APF_JMEM_VAL_BE32 (3: y = be32, 4 B)
+ *     op     (bits 2..3): APF_JMEM_EQ     (0: v == y;       R=1 jmeq,  R=0 jmne)
+ *                         APF_JMEM_GT     (1: v > y;        R=1 jmgt,  R=0 jmle)
+ *                         APF_JMEM_ANY    (2: (v & y) != 0; R=1 jmany, R=0 jmnone)
+ *                         APF_JMEM_LT_ALL (3: val_lf == 0 -> v < R0;       R=1 jmlt,  R=0 jmge
+ *                                             val_lf != 0 -> (v & y) == y; R=1 jmall, R=0 jmnall)
+ * e.g. "jmeq m[0], 0, label", "jmlt m[14], r0, label", "jmany m[5], 0x7000, label",
+ *      "jmnall m[7], 0x3, label"
+ */
+#define JMEM_OPCODE       30
+#define APF_JMEM_EQ       0
+#define APF_JMEM_GT       1
+#define APF_JMEM_ANY      2
+#define APF_JMEM_LT_ALL   3
+#define APF_JMEM_VAL_R0   0
+#define APF_JMEM_VAL_U8   1
+#define APF_JMEM_VAL_BE16 2
+#define APF_JMEM_VAL_BE32 3
+
 /* ---------------------------------------------------------------------------------------------- */
 
 // Extended opcodes.
@@ -427,6 +454,18 @@ typedef union {
  * e.g. "settimer delay=r0, precision=r1", "cleartimer"
  */
 #define SETTIMER_EXT_OPCODE 60
+
+/* APFv8: Set or clear a single bit in temporary memory slot m[0..15].
+ * Preserves R0 and R1.
+ *   Encoding: [EXT_OPCODE<<3 | 2<<1 | R] [be16 imm]  (3 bytes)
+ *   imm = MEMBIT_EXT_OPCODE_BASE + (slot << 5) + bit  (512..1023)
+ *     slot in 0..15, bit in 0..31
+ *   R=0 (setbit): m[slot] |=  (1u << bit)
+ *   R=1 (clrbit): m[slot] &= ~(1u << bit)
+ * e.g. "setbit m[0], 5", "clrbit m[7], 1", "setbit m[15], 31"
+ */
+#define MEMBIT_EXT_OPCODE_BASE 512
+#define MEMBIT_EXT_OPCODE_END  1024
 
 // This extended opcode is used to implement PKTDATACOPY_OPCODE
 #define PKTDATACOPYIMM_EXT_OPCODE 65536
