@@ -3,6 +3,7 @@
 #include <string.h>
 #include <errno.h>
 #include <ctype.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <net/if.h>
 #include <sys/ioctl.h>
@@ -38,7 +39,7 @@ enum {
 // ----- HELPER FUNCTIONS -----
 
 // Checks if the driver for the interface is "wl"
-bool check_driver_is_wl(const char *ifname) {
+static bool check_driver_is_wl(const char *ifname) {
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0) {
         perror("check_driver: socket");
@@ -68,9 +69,9 @@ bool check_driver_is_wl(const char *ifname) {
 }
 
 // Converts a hex string like "010407" to a byte array
-int hex_str_to_bytes(const char *hex_str, unsigned char *byte_array, size_t max_len) {
+static int hex_str_to_bytes(const char *hex_str, unsigned char *byte_array, size_t max_len) {
     size_t len = strlen(hex_str);
-    if (len & 1) return -1; // Must be even length
+    if ((len & 1) || (len / 2) > INT_MAX) return -1; // Must be even length
 
     size_t byte_count = 0;
     for (size_t i = 0; i < len; i += 2) {
@@ -80,7 +81,7 @@ int hex_str_to_bytes(const char *hex_str, unsigned char *byte_array, size_t max_
         sscanf(&hex_str[i], "%2hhx", &byte_array[byte_count]);
         byte_count++;
     }
-    return byte_count;
+    return (int)byte_count;
 }
 
 // ----- NETLINK CALLBACKS FOR PARSING REPLIES -----
@@ -158,7 +159,7 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    int if_index = if_nametoindex(if_name);
+    unsigned int if_index = if_nametoindex(if_name);
     if (if_index == 0) {
         perror("if_nametoindex");
         return 1;
@@ -215,7 +216,7 @@ int main(int argc, char **argv) {
 
         struct nlattr *vendor_data = nla_nest_start(msg, NL80211_ATTR_VENDOR_DATA);
         if (!vendor_data) { ret = -ENOMEM; goto cleanup_msg; }
-        nla_put_u32(msg, APF_ATTRIBUTE_PROGRAM_LEN, prog_len);
+        nla_put_u32(msg, APF_ATTRIBUTE_PROGRAM_LEN, (uint32_t)prog_len);
         nla_put(msg, APF_ATTRIBUTE_PROGRAM, prog_len, prog_bytes);
         nla_nest_end(msg, vendor_data);
 

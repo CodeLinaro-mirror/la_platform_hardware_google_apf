@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <limits.h>
 #include <unistd.h>
 #include <ctype.h>
 #include <sys/ioctl.h>
@@ -47,7 +48,7 @@ enum qca_wlan_vendor_attr_packet_filter {
 };
 
 // Checks if the driver for the interface is "cnss_pci"
-bool check_driver_is_cnss_pci(const char *ifname) {
+static bool check_driver_is_cnss_pci(const char *ifname) {
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0) {
         perror("check_driver: socket");
@@ -76,10 +77,10 @@ bool check_driver_is_cnss_pci(const char *ifname) {
     return !strcmp(drvinfo.driver, "cnss_pci");
 }
 
-static int g_apf_ram_size = 0;
-struct nl_sock *nl_sk = NULL;
-int nl80211_id = 0;
-int iface_index = 0;
+static uint32_t g_apf_ram_size = 0;
+static struct nl_sock *nl_sk = NULL;
+static int nl80211_id = 0;
+static unsigned int iface_index = 0;
 
 static int response_handler(struct nl_msg *msg, __unused void *arg) {
     struct genlmsghdr *gnlh = nlmsg_data(nlmsg_hdr(msg));
@@ -112,7 +113,7 @@ static int response_handler(struct nl_msg *msg, __unused void *arg) {
     return NL_OK;
 }
 
-void get_apf_capabilities() {
+static void get_apf_capabilities(void) {
     struct nl_msg *msg = nlmsg_alloc();
     if (!msg) return;
 
@@ -130,7 +131,7 @@ void get_apf_capabilities() {
     nlmsg_free(msg);
 }
 
-void set_apf_state(int enable) {
+static void set_apf_state(int enable) {
     struct nl_msg *msg = nlmsg_alloc();
     if (!msg) return;
 
@@ -149,7 +150,11 @@ void set_apf_state(int enable) {
     nlmsg_free(msg);
 }
 
-void load_apf_program(const unsigned char *prog, size_t len) {
+static void load_apf_program(const unsigned char *prog, size_t len) {
+    if (len > INT_MAX) {
+        fprintf(stderr, "Error: APF program too large.\n");
+        return;
+    }
     struct nl_msg *msg = nlmsg_alloc();
     if (!msg) return;
 
@@ -163,8 +168,8 @@ void load_apf_program(const unsigned char *prog, size_t len) {
     struct nlattr *vendor_data = nla_nest_start(msg, NL80211_ATTR_VENDOR_DATA);
     nla_put_u32(msg, QCA_WLAN_VENDOR_ATTR_PACKET_FILTER_SUB_CMD, QCA_WLAN_WRITE_PACKET_FILTER);
     nla_put_u32(msg, QCA_WLAN_VENDOR_ATTR_PACKET_FILTER_CURRENT_OFFSET, 0);
-    nla_put_u32(msg, QCA_WLAN_VENDOR_ATTR_PACKET_FILTER_PROG_LENGTH, len);
-    nla_put(msg, QCA_WLAN_VENDOR_ATTR_PACKET_FILTER_PROGRAM, len, prog);
+    nla_put_u32(msg, QCA_WLAN_VENDOR_ATTR_PACKET_FILTER_PROG_LENGTH, (uint32_t)len);
+    nla_put(msg, QCA_WLAN_VENDOR_ATTR_PACKET_FILTER_PROGRAM, (int)len, prog);
     nla_nest_end(msg, vendor_data);
 
     if (nl_send_auto(nl_sk, msg) < 0) {
@@ -178,7 +183,7 @@ void load_apf_program(const unsigned char *prog, size_t len) {
     set_apf_state(1); // Enable after writing
 }
 
-void read_apf_memory(unsigned int offset, unsigned int length) {
+static void read_apf_memory(unsigned int offset, unsigned int length) {
     struct nl_msg *msg = nlmsg_alloc();
     if (!msg) return;
 
@@ -202,7 +207,7 @@ void read_apf_memory(unsigned int offset, unsigned int length) {
     set_apf_state(1); // Re-enable after reading
 }
 
-int hex_char_to_int(char c) {
+static int hex_char_to_int(char c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
     if (c >= 'A' && c <= 'F') return c - 'A' + 10;
@@ -244,26 +249,40 @@ int main(int argc, char **argv) {
     }
     nl_socket_modify_cb(nl_sk, NL_CB_VALID, NL_CB_CUSTOM, response_handler, NULL);
 
+    int ret = 0;
     const char *cmd = argv[2];
     if (strcmp(cmd, "get_caps") == 0) {
         get_apf_capabilities();
     } else if (strcmp(cmd, "set") == 0) {
         if (argc != 4) {
             fprintf(stderr, "Usage: %s <iface> set <hex_program>\n", argv[0]);
-            return 1;
+            ret = 1;
+            goto cleanup_sock;
         }
         const char *hex_prog = argv[3];
         size_t hex_len = strlen(hex_prog);
         if (hex_len & 1) {
             fprintf(stderr, "Error: Hex string must have an even number of characters.\n");
-            return 1;
+            ret = 1;
+            goto cleanup_sock;
         }
         size_t prog_len = hex_len / 2;
-        unsigned char *prog_bytes = (unsigned char *)malloc(prog_len);
+        unsigned char *prog_bytes = (unsigned char *)malloc(prog_len ? prog_len : 1);
+        if (!prog_bytes) {
+            fprintf(stderr, "Error: Failed to allocate memory.\n");
+            ret = 1;
+            goto cleanup_sock;
+        }
         for (size_t i = 0; i < prog_len; i++) {
             int high = hex_char_to_int(hex_prog[i * 2]);
             int low = hex_char_to_int(hex_prog[i * 2 + 1]);
-            prog_bytes[i] = (high << 4) | low;
+            if (high < 0 || low < 0) {
+                fprintf(stderr, "Error: Invalid hex character in program.\n");
+                free(prog_bytes);
+                ret = 1;
+                goto cleanup_sock;
+            }
+            prog_bytes[i] = (unsigned char)((high << 4) | low);
         }
         load_apf_program(prog_bytes, prog_len);
         free(prog_bytes);
@@ -281,12 +300,14 @@ int main(int argc, char **argv) {
             read_apf_memory(offset, length);
         } else {
             fprintf(stderr, "Usage: %s <iface> read [offset len]\n", argv[0]);
-            return 1;
+            ret = 1;
+            goto cleanup_sock;
         }
     } else {
         fprintf(stderr, "Unknown command: %s\n", cmd);
     }
 
+cleanup_sock:
     nl_socket_free(nl_sk);
-    return 0;
+    return ret;
 }

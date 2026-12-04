@@ -1,25 +1,34 @@
 // Copyright 2025 The Android Open Source Project
 
+package {
+    default_team: "trendy_team_fwk_core_networking",
+    default_applicable_licenses: ["hardware_google_apf_license"],
+}
+
 cc_binary {
     name: "brcm_apf_tool",
+    defaults: ["apf_defaults"],
     srcs: ["brcm_apf_tool.c"],
     shared_libs: ["libnl"],
 }
 
 cc_binary {
     name: "qcom_apf_tool",
+    defaults: ["apf_defaults"],
     srcs: ["qcom_apf_tool.c"],
     shared_libs: ["libnl"],
 }
 
 cc_binary {
     name: "apf_tool",
+    defaults: ["apf_defaults"],
     srcs: ["apf_tool.c"],
     shared_libs: ["libnl"],
 }
 
 cc_binary {
     name: "apf_tool_nl80211",
+    defaults: ["apf_defaults"],
     srcs: ["apf_tool_nl80211.c"],
     shared_libs: ["libnl"],
 }

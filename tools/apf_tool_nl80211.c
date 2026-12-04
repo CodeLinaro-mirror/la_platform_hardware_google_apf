@@ -11,6 +11,7 @@
 #include <string.h>
 #include <errno.h>
 #include <ctype.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -30,7 +31,7 @@
 // Converts a hex string like "010407" to a byte array
 static int hex_str_to_bytes(const char *hex_str, unsigned char *byte_array, size_t max_len) {
     size_t len = strlen(hex_str);
-    if (len & 1) return -1;
+    if ((len & 1) || (len / 2) > INT_MAX) return -1;
 
     size_t byte_count = 0;
     for (size_t i = 0; i < len; i += 2) {
@@ -40,7 +41,7 @@ static int hex_str_to_bytes(const char *hex_str, unsigned char *byte_array, size
         sscanf(&hex_str[i], "%2hhx", &byte_array[byte_count]);
         byte_count++;
     }
-    return byte_count;
+    return (int)byte_count;
 }
 
 // Parses a hex string into a dynamically allocated byte array.
