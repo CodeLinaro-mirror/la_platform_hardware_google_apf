@@ -54,7 +54,7 @@ TEST(ApfChecksumTest, CalcIPv4UDPChecksum) {
     }};
     // Reset IPv4 header checksum to 0
     ether_ipv4_udp_pkt.pkt.iphdr.check = 0;
-    // Set the UDP checksum to UDP payload size
+    // Set the UDP checksum to UDP (header + payload) size
     ether_ipv4_udp_pkt.pkt.udphdr.check = htons(sizeof(ether_ipv4_udp_pkt) - IPV4_HLEN - ETH_HLEN);
     uint8_t dscp = csum_and_return_dscp((uint8_t *)&ether_ipv4_udp_pkt, sizeof(ether_ipv4_udp_pkt),
                                 ETH_HLEN /* ip_ofs */, IPPROTO_UDP /* partial_csum */,
@@ -95,7 +95,7 @@ TEST(ApfChecksumTest, CalcIPv6UDPChecksum) {
         0x6f, 0x63, 0x61, 0x6c, 0x00, 0x00, 0x01, 0x80, 0x01, 0x00, 0x00, 0x00, 0x78, 0x00, 0x04, 0xc0,
         0xa8, 0x01, 0x09
     }};
-    // Set the UDP checksum to UDP payload size
+    // Set the UDP checksum to UDP (header + payload) size
     ether_ipv6_udp_pkt.pkt.udphdr.check = htons(sizeof(ether_ipv6_udp_pkt) - IPV6_HLEN - ETH_HLEN);
     uint8_t dscp = csum_and_return_dscp((uint8_t *)&ether_ipv6_udp_pkt, sizeof(ether_ipv6_udp_pkt),
                                 ETH_HLEN /* ip_ofs */, IPPROTO_UDP /* partial_csum */,
@@ -133,7 +133,7 @@ TEST(ApfChecksumTest, CalcICMPv6Checksum) {
         0x40, 0x00, 0x00, 0x00, 0x24, 0x0d, 0x00, 0x1a, 0x03, 0xa6, 0xc4, 0x00, 0xfd, 0x3d, 0x12, 0xb7,
         0x90, 0xb6, 0xe9, 0xd2
     }};
-    // Set the ICMPv6 checksum to ICMPv6 payload size
+    // Set the ICMPv6 checksum to ICMPv6 (header + payload) size
     ether_ipv6_icmp6_pkt.pkt.icmp6hdr.icmp6_cksum = htons(sizeof(ether_ipv6_icmp6_pkt) - IPV6_HLEN - ETH_HLEN);
     uint8_t dscp = csum_and_return_dscp((uint8_t *)&ether_ipv6_icmp6_pkt, sizeof(ether_ipv6_icmp6_pkt),
                                 ETH_HLEN /* ip_ofs */, IPPROTO_ICMPV6 /* partial_csum */,
