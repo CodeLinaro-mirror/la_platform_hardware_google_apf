@@ -582,6 +582,41 @@ typedef union {
  */
 #define SETTIMER_EXT_OPCODE 60
 
+/* APFv8: Register <-> memory-slot ALU operations across all 16 temporary slots m[0..15].
+ * Each operation occupies a 16-opcode block: imm = BASE + slot (slot in 0..15).
+ * R selects the register operand (R0 or R1) and preserves the other register.
+ *
+ * 2-byte encoding (len_field = 1, imm in 128..255):
+ *   ADD_R_M_EXT_OPCODE_BASE    (128..143): REG += m[slot]        ("add r0, m[6]")
+ *   ADD_M_R_EXT_OPCODE_BASE    (144..159): m[slot] += REG        ("add m[10], r0")
+ *   SUB_R_M_EXT_OPCODE_BASE    (160..175): REG -= m[slot]        ("sub r0, m[6]")
+ *   SUB_M_R_EXT_OPCODE_BASE    (176..191): m[slot] -= REG        ("sub m[0], r0")
+ *   OR_R_M_EXT_OPCODE_BASE     (192..207): REG |= m[slot]        ("or r0, m[1]")
+ *   OR_M_R_EXT_OPCODE_BASE     (208..223): m[slot] |= REG        ("or m[1], r0")
+ *   ANDNOT_R_M_EXT_OPCODE_BASE (224..239): REG &= ~m[slot]       ("andnot r0, m[1]")
+ *   ANDNOT_M_R_EXT_OPCODE_BASE (240..255): m[slot] &= ~REG       ("andnot m[1], r0")
+ *
+ * 3-byte encoding (len_field = 2, imm in 256..319):
+ *   MIN_R_M_EXT_OPCODE_BASE    (256..271): REG = min(REG, m[s])  ("min r0, m[0]")   (unsigned)
+ *   MIN_M_R_EXT_OPCODE_BASE    (272..287): m[s] = min(m[s], REG) ("min m[0], r0")   (unsigned)
+ *   MAX_R_M_EXT_OPCODE_BASE    (288..303): REG = max(REG, m[s])  ("max r0, m[0]")   (unsigned)
+ *   MAX_M_R_EXT_OPCODE_BASE    (304..319): m[s] = max(m[s], REG) ("max m[0], r0")   (unsigned)
+ */
+#define MEM_ALU_EXT_OPCODE_BASE    128
+#define ADD_R_M_EXT_OPCODE_BASE    128
+#define ADD_M_R_EXT_OPCODE_BASE    144
+#define SUB_R_M_EXT_OPCODE_BASE    160
+#define SUB_M_R_EXT_OPCODE_BASE    176
+#define OR_R_M_EXT_OPCODE_BASE     192
+#define OR_M_R_EXT_OPCODE_BASE     208
+#define ANDNOT_R_M_EXT_OPCODE_BASE 224
+#define ANDNOT_M_R_EXT_OPCODE_BASE 240
+#define MIN_R_M_EXT_OPCODE_BASE    256
+#define MIN_M_R_EXT_OPCODE_BASE    272
+#define MAX_R_M_EXT_OPCODE_BASE    288
+#define MAX_M_R_EXT_OPCODE_BASE    304
+#define MEM_ALU_EXT_OPCODE_END     320
+
 /* APFv8: Set or clear a single bit in temporary memory slot m[0..15].
  * Preserves R0 and R1.
  *   Encoding: [EXT_OPCODE<<3 | 2<<1 | R] [be16 imm]  (3 bytes)
@@ -840,7 +875,7 @@ static int csum_and_return_dscp(u8* const pkt,
 }
 // End include of apf_checksum.h
 
-#define APF_VERSION 20261203
+#define APF_VERSION 20261204
 
 // User hook for interpreter debug tracing.
 #ifdef APF_TRACE_HOOK
@@ -1256,7 +1291,16 @@ APF_STATIC_ASSERT(APF_JMEM_EQ == 0 && APF_JMEM_GT == 1 &&
                   APF_JMEM_ANY == 2 && APF_JMEM_LT_ALL == 3 &&
                   APF_JMEM_VAL_R0 == 0 && APF_JMEM_VAL_U8 == 1 &&
                   APF_JMEM_VAL_BE16 == 2 && APF_JMEM_VAL_BE32 == 3);
-APF_STATIC_ASSERT(MEMBIT_EXT_OPCODE_BASE == 512 && MEMBIT_EXT_OPCODE_END == 1024);
+APF_STATIC_ASSERT(LDM_EXT_OPCODE == 0 && STM_EXT_OPCODE == 16 && MEMORY_ITEMS == 16 &&
+                  MEM_ALU_EXT_OPCODE_BASE == 128 &&
+                  ADD_R_M_EXT_OPCODE_BASE == 128 && ADD_M_R_EXT_OPCODE_BASE == 144 &&
+                  SUB_R_M_EXT_OPCODE_BASE == 160 && SUB_M_R_EXT_OPCODE_BASE == 176 &&
+                  OR_R_M_EXT_OPCODE_BASE == 192 && OR_M_R_EXT_OPCODE_BASE == 208 &&
+                  ANDNOT_R_M_EXT_OPCODE_BASE == 224 && ANDNOT_M_R_EXT_OPCODE_BASE == 240 &&
+                  MIN_R_M_EXT_OPCODE_BASE == 256 && MIN_M_R_EXT_OPCODE_BASE == 272 &&
+                  MAX_R_M_EXT_OPCODE_BASE == 288 && MAX_M_R_EXT_OPCODE_BASE == 304 &&
+                  MEM_ALU_EXT_OPCODE_END == 320 &&
+                  MEMBIT_EXT_OPCODE_BASE == 512 && MEMBIT_EXT_OPCODE_END == 1024);
 
 static int do_apf_run(apf_context *ctx, struct apf_state *state) {
 // Is offset within ram bounds?
@@ -1502,15 +1546,27 @@ static int do_apf_run(apf_context *ctx, struct apf_state *state) {
             imm = PKTDATACOPYIMM_EXT_OPCODE;
             FALLTHROUGH;
           case EXT_OPCODE:
-            if (// imm >= LDM_EXT_OPCODE &&  -- but note imm is u32 and LDM_EXT_OPCODE is 0
-                imm < (LDM_EXT_OPCODE + MEMORY_ITEMS)) {
-                REG = ctx->mem.slot[imm - LDM_EXT_OPCODE];
-            } else if (imm >= STM_EXT_OPCODE && imm < (STM_EXT_OPCODE + MEMORY_ITEMS)) {
-                ctx->mem.slot[imm - STM_EXT_OPCODE] = REG;
-            } else if ((imm >> 9) == 1u) {
-                const u32 mask = 1u << (imm & 31u);
-                u32 *const slot = &ctx->mem.slot[(imm >> 5) & 15u];
-                if (reg_num) *slot &= ~mask; else *slot |= mask;
+            if (imm < (STM_EXT_OPCODE + MEMORY_ITEMS) ||
+                (imm >= MEM_ALU_EXT_OPCODE_BASE && imm < MEM_ALU_EXT_OPCODE_END) ||
+                (imm >> 9) == 1u) {
+                const bool is_bit = (imm >= MEMBIT_EXT_OPCODE_BASE);
+                u32 *const slot = &ctx->mem.slot[is_bit ? ((imm >> 5) & 15u) : (imm & 15u)];
+                const u32 to_mem = is_bit || ((imm >> 4) & 1u);
+                u32 *const dst = to_mem ? slot : &REG;
+                const u32 src = is_bit ? (1u << (imm & 31u)) : (to_mem ? REG : *slot);
+                u32 v = *dst;
+                if (imm < (STM_EXT_OPCODE + MEMORY_ITEMS)) {
+                    v = src;
+                } else {
+                    const u32 k = is_bit ? (2u + reg_num) : ((imm - MEM_ALU_EXT_OPCODE_BASE) >> 5);
+                    if (k == 0) v += src;
+                    else if (k == 1) v -= src;
+                    else if (k == 2) v |= src;
+                    else if (k == 3) v &= ~src;
+                    else if (k == 4) { if (src < v) v = src; }
+                    else { if (src > v) v = src; }
+                }
+                *dst = v;
             } else switch (imm) {
               case NOT_EXT_OPCODE: REG = ~REG;      break;
               case NEG_EXT_OPCODE: REG = -REG;      break;

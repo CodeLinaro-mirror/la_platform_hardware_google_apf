@@ -216,6 +216,17 @@ void EmitMembit(std::vector<uint8_t>& prog, bool is_clear, uint32_t slot, uint32
     PushBe16(prog, static_cast<uint16_t>(MEMBIT_EXT_OPCODE_BASE + (slot << 5) + (bit & 31u)));
 }
 
+void EmitMemAlu(std::vector<uint8_t>& prog, uint32_t base_ext_op, uint32_t slot, uint32_t reg) {
+    const uint32_t ext_op = base_ext_op + slot;
+    if (ext_op <= 0xffu) {
+        prog.push_back(MakeOpcode(EXT_OPCODE, 1, reg));
+        prog.push_back(static_cast<uint8_t>(ext_op));
+    } else {
+        prog.push_back(MakeOpcode(EXT_OPCODE, 2, reg));
+        PushBe16(prog, static_cast<uint16_t>(ext_op));
+    }
+}
+
 int RunProgram(const std::vector<uint8_t>& prog, std::vector<uint32_t>* ram_out = nullptr) {
     std::vector<uint32_t> ram(kRamLen / sizeof(uint32_t), 0);
     EXPECT_LE(prog.size(), kRamLen);
@@ -792,6 +803,195 @@ TEST(ApfNextTest, MembitDisassembly) {
                   "12: clrbit      m[15], 31",
                   "15: drop",
               }));
+}
+
+TEST(ApfNextTest, MemAluAllOpsRegistersAndSlots) {
+    struct OpSpec {
+        uint32_t base;
+        bool to_mem;
+        uint32_t (*fn)(uint32_t dst, uint32_t src);
+    };
+    const OpSpec ops[] = {
+        {ADD_R_M_EXT_OPCODE_BASE, false, [](uint32_t d, uint32_t s) { return d + s; }},
+        {ADD_M_R_EXT_OPCODE_BASE, true,  [](uint32_t d, uint32_t s) { return d + s; }},
+        {SUB_R_M_EXT_OPCODE_BASE, false, [](uint32_t d, uint32_t s) { return d - s; }},
+        {SUB_M_R_EXT_OPCODE_BASE, true,  [](uint32_t d, uint32_t s) { return d - s; }},
+        {OR_R_M_EXT_OPCODE_BASE, false,  [](uint32_t d, uint32_t s) { return d | s; }},
+        {OR_M_R_EXT_OPCODE_BASE, true,   [](uint32_t d, uint32_t s) { return d | s; }},
+        {ANDNOT_R_M_EXT_OPCODE_BASE, false, [](uint32_t d, uint32_t s) { return d & ~s; }},
+        {ANDNOT_M_R_EXT_OPCODE_BASE, true,  [](uint32_t d, uint32_t s) { return d & ~s; }},
+        {MIN_R_M_EXT_OPCODE_BASE, false, [](uint32_t d, uint32_t s) { return s < d ? s : d; }},
+        {MIN_M_R_EXT_OPCODE_BASE, true,  [](uint32_t d, uint32_t s) { return s < d ? s : d; }},
+        {MAX_R_M_EXT_OPCODE_BASE, false, [](uint32_t d, uint32_t s) { return s > d ? s : d; }},
+        {MAX_M_R_EXT_OPCODE_BASE, true,  [](uint32_t d, uint32_t s) { return s > d ? s : d; }},
+    };
+    struct Pair {
+        uint32_t a;
+        uint32_t b;
+    };
+    const Pair pairs[] = {
+        {0u, 0u},
+        {10u, 3u},
+        {3u, 10u},                 // sub underflow wraparound
+        {0xffffffffu, 5u},         // add overflow wraparound + unsigned max
+        {0x7fffffffu, 0x80000000u},// unsigned min/max across sign boundary
+        {0x80000000u, 0x7fffffffu},
+        {0xa55aa55au, 0x0ff00ff0u},// bit ops (or / andnot)
+        {0xffffffffu, 0xffffffffu},
+    };
+
+    uint32_t slot_idx = 0;
+    for (const auto& op : ops) {
+        for (const auto& p : pairs) {
+            const uint32_t slot = (slot_idx++) & 15u;
+            for (uint32_t reg = 0; reg < 2; ++reg) {
+                const uint32_t other_reg = reg ^ 1u;
+                const uint32_t sentinel = 0x31415926u;
+                const uint32_t init_reg = p.a;
+                const uint32_t init_mem = p.b;
+                const uint32_t exp_reg = op.to_mem ? init_reg : op.fn(init_reg, init_mem);
+                const uint32_t exp_mem = op.to_mem ? op.fn(init_mem, init_reg) : init_mem;
+
+                std::vector<uint8_t> prog;
+                EmitV6Prologue(prog);
+                EmitLi(prog, 0, init_mem);
+                EmitStm(prog, slot, 0);
+                EmitLi(prog, reg, init_reg);
+                EmitLi(prog, other_reg, sentinel);
+                EmitMemAlu(prog, op.base, slot, reg);
+                // Verify R0, R1, and m[slot]; every mismatch jumps cleanly to EmitPass.
+                const uint32_t exp_r0 = (reg == 0) ? exp_reg : sentinel;
+                const uint32_t exp_r1 = (reg == 1) ? exp_reg : sentinel;
+                EmitCheckR0R1ThenSlotAndDrop(prog, exp_r0, exp_r1, slot, exp_mem);
+                EmitPass(prog);
+                EXPECT_EQ(RunProgram(prog), kDrop)
+                    << "base=" << op.base << " reg=" << reg << " slot=" << slot
+                    << " a=0x" << std::hex << p.a << " b=0x" << p.b;
+            }
+        }
+    }
+
+    // Explicitly sweep all 16 slots m[0..15] for both R_M (2 B & 3 B) and M_R (2 B & 3 B).
+    for (uint32_t slot = 0; slot < 16; ++slot) {
+        std::vector<uint8_t> prog;
+        EmitV6Prologue(prog);
+        EmitLi(prog, 0, 100u + slot);
+        EmitStm(prog, slot, 0);
+        EmitLi(prog, 1, 20u);
+        EmitMemAlu(prog, ADD_M_R_EXT_OPCODE_BASE, slot, 1);  // m[slot] = 120 + slot
+        EmitLi(prog, 0, 110u + slot);
+        EmitMemAlu(prog, MAX_R_M_EXT_OPCODE_BASE, slot, 0);  // r0 = max(110+slot, 120+slot)
+        std::vector<uint8_t> tail;
+        EmitJmem(tail, APF_JMEM_EQ, /*jump_if_true=*/false, /*jump_offs=*/1, slot, 120u + slot);
+        EmitDrop(tail);
+        EmitJneImm(prog, static_cast<uint32_t>(tail.size()), 120u + slot);
+        prog.insert(prog.end(), tail.begin(), tail.end());
+        EmitPass(prog);
+        EXPECT_EQ(RunProgram(prog), kDrop) << "slot=" << slot;
+    }
+}
+
+TEST(ApfNextTest, MemAluGapOpcodesReturnException) {
+    for (uint32_t bad_ext : {61u, 127u, 320u, 511u, 1024u}) {
+        std::vector<uint8_t> prog;
+        EmitV6Prologue(prog);
+        prog.push_back(MakeOpcode(EXT_OPCODE, 1, 0));
+        prog.push_back(EXCEPTIONBUFFER_EXT_OPCODE);
+        PushBe16(prog, 256);
+        if (bad_ext <= 0xffu) {
+            prog.push_back(MakeOpcode(EXT_OPCODE, 1, 0));
+            prog.push_back(static_cast<uint8_t>(bad_ext));
+        } else {
+            prog.push_back(MakeOpcode(EXT_OPCODE, 2, 0));
+            PushBe16(prog, static_cast<uint16_t>(bad_ext));
+        }
+        EmitDrop(prog);
+        ExpectException(prog);
+    }
+}
+
+TEST(ApfNextTest, MemAluDisassembly) {
+    std::vector<uint8_t> prog;
+    EmitV6Prologue(prog);
+    EmitMemAlu(prog, ADD_R_M_EXT_OPCODE_BASE, 6, 0);
+    EmitMemAlu(prog, ADD_M_R_EXT_OPCODE_BASE, 10, 1);
+    EmitMemAlu(prog, SUB_R_M_EXT_OPCODE_BASE, 6, 1);
+    EmitMemAlu(prog, SUB_M_R_EXT_OPCODE_BASE, 0, 0);
+    EmitMemAlu(prog, OR_R_M_EXT_OPCODE_BASE, 1, 0);
+    EmitMemAlu(prog, OR_M_R_EXT_OPCODE_BASE, 2, 1);
+    EmitMemAlu(prog, ANDNOT_R_M_EXT_OPCODE_BASE, 3, 0);
+    EmitMemAlu(prog, ANDNOT_M_R_EXT_OPCODE_BASE, 4, 1);
+    EmitMemAlu(prog, MIN_R_M_EXT_OPCODE_BASE, 0, 0);
+    EmitMemAlu(prog, MIN_M_R_EXT_OPCODE_BASE, 15, 1);
+    EmitMemAlu(prog, MAX_R_M_EXT_OPCODE_BASE, 5, 1);
+    EmitMemAlu(prog, MAX_M_R_EXT_OPCODE_BASE, 14, 0);
+    EmitDrop(prog);
+    EXPECT_EQ(Disassemble(prog),
+              (std::vector<std::string>{
+                  "0: data        0,",
+                  "3: add         r0, m[6]",
+                  "5: add         m[10], r1",
+                  "7: sub         r1, m[6]",
+                  "9: sub         m[0], r0",
+                  "11: or          r0, m[1]",
+                  "13: or          m[2], r1",
+                  "15: andnot      r0, m[3]",
+                  "17: andnot      m[4], r1",
+                  "19: min         r0, m[0]",
+                  "22: min         m[15], r1",
+                  "25: max         r1, m[5]",
+                  "28: max         m[14], r0",
+                  "31: drop",
+              }));
+}
+
+TEST(ApfNextTest, EndToEndMemOpcodesTimerFlow) {
+    // Combine JMBIT, JMEM, MEMBIT, MEM_ALU, and SETTIMER in one session:
+    // - On timer run (m[7] bit 1 set): compute deadline delta using MEM_ALU (min/sub/add),
+    //   mark state bit in m[0] via MEMBIT, verify via JMEM, arm next timer via SETTIMER, pass 8.
+    // - On packet run (m[7] bit 1 clear): verify m[14] (packet_size) via JMEM, drop 9.
+    constexpr uint32_t kTicksPerSecond = 1u << 14;
+    std::vector<uint8_t> prog;
+    EmitV6Prologue(prog);
+    // Packet branch if NOT timer run: skip timer path.
+    std::vector<uint8_t> timer_body;
+    EmitLi(timer_body, 0, 2u * kTicksPerSecond);
+    EmitStm(timer_body, 0, 0);                              // m[0] = 2s
+    EmitLi(timer_body, 1, 5u * kTicksPerSecond);
+    EmitMemAlu(timer_body, MIN_M_R_EXT_OPCODE_BASE, 0, 1);  // m[0] = min(2s, 5s) = 2s
+    EmitLi(timer_body, 0, 1u * kTicksPerSecond);
+    EmitMemAlu(timer_body, MAX_R_M_EXT_OPCODE_BASE, 0, 0);  // r0 = max(1s, m[0]) = 2s
+    EmitLi(timer_body, 1, 0u);                              // precision = 0
+    EmitMembit(timer_body, /*is_clear=*/false, 1, 4);       // m[1] |= (1 << 4)
+    EmitJmem(timer_body, APF_JMEM_EQ, /*jump_if_true=*/false, /*jump_offs=*/4, 1, 16u);
+    timer_body.push_back(MakeOpcode(EXT_OPCODE, 1, 0));
+    timer_body.push_back(SETTIMER_EXT_OPCODE);              // settimer delay=r0, precision=r1
+    EmitPass(timer_body, 8);                                // pass 8
+
+    EmitJmbit(prog, /*jump_if_set=*/false, static_cast<uint32_t>(timer_body.size()), 7, 1);
+    prog.insert(prog.end(), timer_body.begin(), timer_body.end());
+    // Packet path: verify packet_size == sizeof(kTestPacket) via JMEM, then drop 9.
+    EmitJmem(prog, APF_JMEM_EQ, /*jump_if_true=*/false, /*jump_offs=*/2, 14, sizeof(kTestPacket));
+    EmitDrop(prog, 9);  // 2 B
+    EmitPass(prog, 10);
+
+    struct apf_state* state =
+        apf_session_create(nullptr, prog.data(), static_cast<uint32_t>(prog.size()), kRamLen);
+    ASSERT_NE(state, nullptr);
+    // Initial timer run at t=0 fires and arms next timer at t=2s.
+    EXPECT_EQ(apf_session_process_timer_events(0), 1);
+    // Packet run at t=1s drops via counter 9.
+    EXPECT_EQ(apf_session_run_packet(state, kTestPacket, sizeof(kTestPacket), kTicksPerSecond),
+              kDrop);
+    // Timer fires again at t=2s.
+    EXPECT_EQ(apf_session_process_timer_events(2u * kTicksPerSecond), 1);
+
+    std::vector<uint32_t> ram(kRamLen / sizeof(uint32_t), 0);
+    EXPECT_EQ(apf_session_read_data(state, reinterpret_cast<uint8_t*>(ram.data()), kRamLen), 0);
+    EXPECT_EQ(ReadCounter(ram, 8), 2u);   // two timer runs
+    EXPECT_EQ(ReadCounter(ram, 9), 1u);   // one packet run dropped
+    EXPECT_EQ(ReadCounter(ram, 10), 0u);  // never fell through
+    apf_session_destroy(state);
 }
 
 }  // namespace
