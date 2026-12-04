@@ -249,25 +249,39 @@ int main(int argc, char **argv) {
     }
     nl_socket_modify_cb(nl_sk, NL_CB_VALID, NL_CB_CUSTOM, response_handler, NULL);
 
+    int ret = 0;
     const char *cmd = argv[2];
     if (strcmp(cmd, "get_caps") == 0) {
         get_apf_capabilities();
     } else if (strcmp(cmd, "set") == 0) {
         if (argc != 4) {
             fprintf(stderr, "Usage: %s <iface> set <hex_program>\n", argv[0]);
-            return 1;
+            ret = 1;
+            goto cleanup_sock;
         }
         const char *hex_prog = argv[3];
         size_t hex_len = strlen(hex_prog);
         if (hex_len & 1) {
             fprintf(stderr, "Error: Hex string must have an even number of characters.\n");
-            return 1;
+            ret = 1;
+            goto cleanup_sock;
         }
         size_t prog_len = hex_len / 2;
-        unsigned char *prog_bytes = (unsigned char *)malloc(prog_len);
+        unsigned char *prog_bytes = (unsigned char *)malloc(prog_len ? prog_len : 1);
+        if (!prog_bytes) {
+            fprintf(stderr, "Error: Failed to allocate memory.\n");
+            ret = 1;
+            goto cleanup_sock;
+        }
         for (size_t i = 0; i < prog_len; i++) {
             int high = hex_char_to_int(hex_prog[i * 2]);
             int low = hex_char_to_int(hex_prog[i * 2 + 1]);
+            if (high < 0 || low < 0) {
+                fprintf(stderr, "Error: Invalid hex character in program.\n");
+                free(prog_bytes);
+                ret = 1;
+                goto cleanup_sock;
+            }
             prog_bytes[i] = (unsigned char)((high << 4) | low);
         }
         load_apf_program(prog_bytes, prog_len);
@@ -286,12 +300,14 @@ int main(int argc, char **argv) {
             read_apf_memory(offset, length);
         } else {
             fprintf(stderr, "Usage: %s <iface> read [offset len]\n", argv[0]);
-            return 1;
+            ret = 1;
+            goto cleanup_sock;
         }
     } else {
         fprintf(stderr, "Unknown command: %s\n", cmd);
     }
 
+cleanup_sock:
     nl_socket_free(nl_sk);
-    return 0;
+    return ret;
 }
