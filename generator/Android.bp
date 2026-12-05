@@ -19,9 +19,34 @@ package {
     default_applicable_licenses: ["hardware_google_apf_license"],
 }
 
+cc_defaults {
+    name: "apf_generator_tidy_defaults",
+    defaults: ["apf_defaults"],
+    tidy_checks: [
+        "android-*",
+        "bugprone-*",
+        "cert-*",
+        "clang-analyzer-*",
+        "misc-*",
+        "performance-*",
+        "-clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling",
+        "-misc-const-correctness",
+        "-misc-include-cleaner",
+        "-misc-use-internal-linkage",
+    ],
+    tidy_checks_as_errors: [
+        "android-*",
+        "bugprone-*",
+        "cert-*",
+        "clang-analyzer-*",
+        "misc-*",
+        "performance-*",
+    ],
+}
+
 cc_library_static {
     name: "libapfgenerator",
-    defaults: ["apf_defaults"],
+    defaults: ["apf_generator_tidy_defaults"],
     host_supported: true,
     c_std: "c99",
     export_include_dirs: ["."],
@@ -32,7 +57,7 @@ cc_library_static {
 
 cc_test {
     name: "apf_generator_test",
-    defaults: ["apf_defaults"],
+    defaults: ["apf_generator_tidy_defaults"],
     host_supported: true,
     srcs: [
         "apf_generator_test.cc",
