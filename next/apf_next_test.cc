@@ -947,8 +947,8 @@ TEST(ApfNextTest, MemAluDisassembly) {
 
 TEST(ApfNextTest, EndToEndMemOpcodesTimerFlow) {
     // Combine JMBIT, JMEM, MEMBIT, MEM_ALU, and SETTIMER in one session:
-    // - On timer run (m[7] bit 1 set): compute deadline delta using MEM_ALU (min/sub/add),
-    //   mark state bit in m[0] via MEMBIT, verify via JMEM, arm next timer via SETTIMER, pass 8.
+    // - On timer run (m[7] bit 1 set): compute deadline delta using MEM_ALU (min/max),
+    //   mark state bit in m[1] via MEMBIT, verify via JMEM, arm next timer via SETTIMER, pass 8.
     // - On packet run (m[7] bit 1 clear): verify m[14] (packet_size) via JMEM, drop 9.
     constexpr uint32_t kTicksPerSecond = 1u << 14;
     std::vector<uint8_t> prog;
