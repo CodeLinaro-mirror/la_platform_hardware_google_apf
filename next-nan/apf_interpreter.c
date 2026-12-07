@@ -582,6 +582,25 @@ typedef union {
  */
 #define SETTIMER_EXT_OPCODE 60
 
+/* next-nan only: next/ treats 61 as an unknown extended opcode.
+ * Searches TLV chain [R0, min(R1, packet_len)) for the first TLV of type imm4.
+ * R=0 (jtlvne): jump if not found or malformed; R=1 (jtlveq): jump if found.
+ * On hit, sets R0 = value offset, R1 = value length (unchanged otherwise).
+ * imm1: Extended opcode (1/2/4 B per len_field); imm2: Jump offset (same width; 4 B backward).
+ * imm3(u8): TLV config byte (reserved bits or LE without L2B -> EXCEPTION; see apf_tlv.h):
+ *   Bit:    7     6     5     4     3     2     1     0
+ *        +-----------+-----+-----------+-----+-----+-----+
+ *        | Res (=0)  | Inc | UnitShift | LE  | L2B | =0  |
+ *        +-----------+-----+-----------+-----+-----+-----+
+ *   L2B (0x02): 2B Length (else 1B); LE (0x04): little-endian (requires L2B);
+ *   UnitShift (bits 3-4): unit = 1 << n B (0..3); Inc (0x20): Length includes Type + Length.
+ *   Common: 0x00 (802.11 IE), 0x06 (NAN attr), 0x38 (ICMPv6 ND option).
+ * imm4(u8): Type to find.
+ * e.g.: "jtlvne r0, r1, done, config=0x06, type=0x03"
+ *       ('add r0, r1' + reload R1 limit: next TLV; 'add r1, r0; add r0, N': nested chain)
+ */
+#define JTLVMATCH_EXT_OPCODE 61
+
 /* APFv8: Register <-> memory-slot ALU operations across all 16 temporary slots m[0..15].
  * Each operation occupies a 16-opcode block: imm = BASE + slot (slot in 0..15).
  * R selects the register operand (R0 or R1) and preserves the other register.
@@ -874,6 +893,7 @@ static int csum_and_return_dscp(u8* const pkt,
     return 0;
 }
 // End include of apf_checksum.h
+#include "apf_tlv.h"
 
 #define APF_VERSION 20261204
 
@@ -1796,6 +1816,19 @@ static int do_apf_run(apf_context *ctx, struct apf_state *state) {
                     state->next_timer_abs = abs;
                     state->timer_precision = end - abs;
                 }
+                break;
+              }
+              case JTLVMATCH_EXT_OPCODE: {  // 61
+                const u32 jump_offs = decode_imm(ctx, imm_len);  // at worst 8 B past prog_len
+                const u8 config = DECODE_U8();                   // at worst 9 B past prog_len
+                const u8 target_type = DECODE_U8();              // at worst 10 B past prog_len
+                if (ctx->pc > ctx->program_len) return EXCEPTION;
+                // Helper reads R0/R1 by value and writes outputs only on match.
+                const match_result_type rst = apf_internal_find_tlv(
+                        ctx->packet, ctx->packet_len, ctx->R[0], ctx->R[1], config, target_type,
+                        &ctx->R[0], &ctx->R[1]);
+                if (rst == error_program) return EXCEPTION;
+                if ((rst == match) == reg_num) ctx->pc += jump_offs;
                 break;
               }
               default:  // Unknown extended opcode

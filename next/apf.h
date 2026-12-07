@@ -455,6 +455,25 @@ typedef union {
  */
 #define SETTIMER_EXT_OPCODE 60
 
+/* next-nan only: next/ treats 61 as an unknown extended opcode.
+ * Searches TLV chain [R0, min(R1, packet_len)) for the first TLV of type imm4.
+ * R=0 (jtlvne): jump if not found or malformed; R=1 (jtlveq): jump if found.
+ * On hit, sets R0 = value offset, R1 = value length (unchanged otherwise).
+ * imm1: Extended opcode (1/2/4 B per len_field); imm2: Jump offset (same width; 4 B backward).
+ * imm3(u8): TLV config byte (reserved bits or LE without L2B -> EXCEPTION; see apf_tlv.h):
+ *   Bit:    7     6     5     4     3     2     1     0
+ *        +-----------+-----+-----------+-----+-----+-----+
+ *        | Res (=0)  | Inc | UnitShift | LE  | L2B | =0  |
+ *        +-----------+-----+-----------+-----+-----+-----+
+ *   L2B (0x02): 2B Length (else 1B); LE (0x04): little-endian (requires L2B);
+ *   UnitShift (bits 3-4): unit = 1 << n B (0..3); Inc (0x20): Length includes Type + Length.
+ *   Common: 0x00 (802.11 IE), 0x06 (NAN attr), 0x38 (ICMPv6 ND option).
+ * imm4(u8): Type to find.
+ * e.g.: "jtlvne r0, r1, done, config=0x06, type=0x03"
+ *       ('add r0, r1' + reload R1 limit: next TLV; 'add r1, r0; add r0, N': nested chain)
+ */
+#define JTLVMATCH_EXT_OPCODE 61
+
 /* APFv8: Register <-> memory-slot ALU operations across all 16 temporary slots m[0..15].
  * Each operation occupies a 16-opcode block: imm = BASE + slot (slot in 0..15).
  * R selects the register operand (R0 or R1) and preserves the other register.

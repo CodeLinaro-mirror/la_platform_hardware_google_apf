@@ -47,6 +47,11 @@ cc_test_host {
     ],
     srcs: [
         "apf_tlv_test.cc",
+        "test_fw_callbacks.cc",
+    ],
+    static_libs: [
+        "libapf_nan",
+        "libapfdisassembler",
     ],
     header_libs: [
         "apf_next_headers",
