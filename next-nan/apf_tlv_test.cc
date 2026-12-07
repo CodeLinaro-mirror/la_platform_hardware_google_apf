@@ -1082,7 +1082,7 @@ TEST(ApfTlvTest, Icmpv6RouterAdvertisementPacket) {
     EXPECT_EQ(Find(packet.data(), 69, options_ofs, limit, kNdFormat, kNoType, &value_ofs,
                    &value_len), error_packet);
 
-    // 6. Corrupted zero-length option between PIO and RDNSS fails full-chain validation.
+    // 6. Corrupted zero-length RDNSS option after PIO fails full-chain validation.
     std::vector<uint8_t> bad_ra = packet;
     bad_ra[119] = 0x00;  // RDNSS length = 0
     EXPECT_EQ(Find(bad_ra.data(), len, options_ofs, limit, kNdFormat, 0x03, &value_ofs,
