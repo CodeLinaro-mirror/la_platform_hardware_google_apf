@@ -553,6 +553,16 @@ disas_ret apf_disassemble(const uint8_t* program, uint32_t program_len, uint32_t
                         bprintf("delay=r0, precision=r1");
                     }
                     break;
+                case JTLVMATCH_EXT_OPCODE: {
+                    const uint32_t jump_offs = DECODE_IMM(1u << (len_field - 1));
+                    const uint32_t config = DECODE_IMM(1);
+                    const uint32_t type = DECODE_IMM(1);
+                    print_opcode(reg_num ? "jtlveq" : "jtlvne");
+                    bprintf("r0, r1, ");
+                    print_jump_target(*ptr2pc + jump_offs, program_len);
+                    bprintf(", config=0x%02x, type=0x%02x", config, type);
+                    break;
+                }
                 default:
                     bprintf("unknown_ext %u", imm);
                     break;

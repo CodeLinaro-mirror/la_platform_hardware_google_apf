@@ -222,12 +222,16 @@ typedef enum {
  *  Miscellaneous details:
  *
  *  Pre-filled temporary memory slot values
- *    When the APF program begins execution, nine of the sixteen memory slots
+ *    When the APF program begins execution, ten of the sixteen memory slots
  *    are pre-filled by the interpreter with values that may be useful for
  *    programs:
- *      #0 to #6 are zero initialized.
+ *      #0 to #5 are zero initialized.
+ *      Slot #6  (APFv8) is filled with the current time in 1/16384ths of a second
+ *               (apf_get_time_in_ticks()). Unlike slot #9, it does not reset on
+ *               program install. Wraps every ~72.8 hours.
  *      Slot #7  is reserved for internal state bitmask:
  *               bit 0 (1): APF_INTERNAL_STATE_SUSPENDED
+ *               bit 1 (2): APF_INTERNAL_STATE_TIMER (timer run, there is no packet)
  *      Slot #8  is initialized with apf version (on APF >4).
  *      Slot #9  this is slot #15 with greater resolution (1/16384ths of a second)
  *      Slot #10 starts at zero, implicitly used as tx buffer output pointer.
@@ -273,20 +277,22 @@ typedef enum {
 #define MEMORY_ITEMS 16
 // Bitmask flags for slot #7 (internal_state):
 #define APF_INTERNAL_STATE_SUSPENDED 1
+#define APF_INTERNAL_STATE_TIMER 2
 // Upon program execution, some temporary memory slots are prefilled:
 
 typedef union {
   struct {
-    u32 pad[7];               // 0..6
-    u32 internal_state;       // 7:  Internal state bitmask (see APF_INTERNAL_STATE_*).
-    u32 apf_version;          // 8:  Initialized with APF_VERSION
-    u32 filter_age_16384ths;  // 9:  Age since filter installed in 1/16384 seconds.
-    u32 tx_buf_offset;        // 10: Offset in tx_buf where next byte will be written
-    u32 program_size;         // 11: Size of program (in bytes)
-    u32 ram_len;              // 12: Total size of program + data, ie. ram_len
-    u32 ipv4_header_size;     // 13: 4*([ETH_HLEN]&15)
-    u32 packet_size;          // 14: Size of packet in bytes.
-    u32 filter_age;           // 15: Age since filter installed in seconds.
+    u32 pad[6];                 // 0..5
+    u32 current_time_16384ths;  // 6:  Current time in 1/16384 seconds.
+    u32 internal_state;         // 7:  Internal state bitmask (see APF_INTERNAL_STATE_*).
+    u32 apf_version;            // 8:  Initialized with APF_VERSION
+    u32 filter_age_16384ths;    // 9:  Age since filter installed in 1/16384 seconds.
+    u32 tx_buf_offset;          // 10: Offset in tx_buf where next byte will be written
+    u32 program_size;           // 11: Size of program (in bytes)
+    u32 ram_len;                // 12: Total size of program + data, ie. ram_len
+    u32 ipv4_header_size;       // 13: 4*([ETH_HLEN]&15)
+    u32 packet_size;            // 14: Size of packet in bytes.
+    u32 filter_age;             // 15: Age since filter installed in seconds.
   } named;
   u32 slot[MEMORY_ITEMS];
 } memory_type;
@@ -378,6 +384,43 @@ typedef union {
  *         7   | ip6/routeralert/icmp |   14   |     | 14+40-32=22 | 14+40+8 +2=64 |     --"--    |
  */
 #define ALLOC_XMIT_OPCODE 28
+
+/* APFv8: Test a single bit in temporary memory slot m[0..7] and branch.
+ * Preserves R0 and R1.
+ *   Encoding: [JMBIT_OPCODE<<3 | jump_lf<<1 | R] [jump_offs (jump_lf B)] [u8 sb]
+ *   sb = (slot << 5) | bit   (slot in 0..7, bit in 0..31)
+ *   R=0: jump if bit is 0 (jnmbit);  R=1: jump if bit is 1 (jmbit).
+ *   3 bytes for near jumps (<= 255 B), 4 bytes for far jumps (<= 65535 B).
+ * e.g. "jmbit m[7], 1, label", "jnmbit m[0], 31, label"
+ */
+#define JMBIT_OPCODE 29
+
+/* APFv8: Compare temporary memory slot m[0..15] against R0 or a u8/be16/be32
+ * immediate and branch. Preserves R0 and R1.
+ *   Encoding: [JMEM_OPCODE<<3 | jump_lf<<1 | R] [jump_offs (jump_lf B)] [u8 ctrl] [y (val_lf B)]
+ *   ctrl = (slot << 4) | (op << 2) | val_lf
+ *     slot   (bits 4..7): m[0..15]
+ *     val_lf (bits 0..1): APF_JMEM_VAL_R0   (0: y = R0,   0 B)
+ *                         APF_JMEM_VAL_U8   (1: y = u8,   1 B)
+ *                         APF_JMEM_VAL_BE16 (2: y = be16, 2 B)
+ *                         APF_JMEM_VAL_BE32 (3: y = be32, 4 B)
+ *     op     (bits 2..3): APF_JMEM_EQ     (0: v == y;       R=1 jmeq,  R=0 jmne)
+ *                         APF_JMEM_GT     (1: v > y;        R=1 jmgt,  R=0 jmle)
+ *                         APF_JMEM_ANY    (2: (v & y) != 0; R=1 jmany, R=0 jmnone)
+ *                         APF_JMEM_LT_ALL (3: val_lf == 0 -> v < R0;       R=1 jmlt,  R=0 jmge
+ *                                             val_lf != 0 -> (v & y) == y; R=1 jmall, R=0 jmnall)
+ * e.g. "jmeq m[0], 0, label", "jmlt m[14], r0, label", "jmany m[5], 0x7000, label",
+ *      "jmnall m[7], 0x3, label"
+ */
+#define JMEM_OPCODE       30
+#define APF_JMEM_EQ       0
+#define APF_JMEM_GT       1
+#define APF_JMEM_ANY      2
+#define APF_JMEM_LT_ALL   3
+#define APF_JMEM_VAL_R0   0
+#define APF_JMEM_VAL_U8   1
+#define APF_JMEM_VAL_BE16 2
+#define APF_JMEM_VAL_BE32 3
 
 /* ---------------------------------------------------------------------------------------------- */
 
@@ -496,13 +539,114 @@ typedef union {
  */
 #define JONEOF_EXT_OPCODE 47
 
-/* Specify length of exception buffer, which is populated on abnormal program termination.
+/* Specify length of exception buffer, which is populated on abnormal program termination
+ * (except in timer runs, which have no packet).
  * imm1: Extended opcode
  * imm2(u16): Length of exception buffer (located *immediately* after the program itself)
  */
 #define EXCEPTIONBUFFER_EXT_OPCODE 48
 
-// Note: 51, 53, 55, 57 used up above for DNS matching
+// Note: 51, 53, 55, 57 used up above for DNS matching. 52, 54, 56, 58 are kept for future 'A'
+// variety DNS matching: the JDNS opcodes are 43 plus flag bits (see the JDNS*MATCH decode).
+
+/* APFv8: Allocate a writable output buffer, like ALLOCATE, but for a packet to the host:
+ * the buffer comes from apf_allocate_rx_buffer(), and TRANSMIT (or the transmit form of
+ * ALLOC_XMIT) hands it to apf_transmit_rx_buffer(), which injects it into the host's receive
+ * path as if it was received on this interface. Filling the buffer and the checksum options
+ * work as for a transmitted packet.
+ * R=0: register R0 specifies the length
+ * R=1: length provided in u16 imm2
+ * e.g. "allocate_rx R0" or "allocate_rx 54"
+ * On failure automatically executes 'pass 3'
+ */
+#define ALLOCATE_RX_EXT_OPCODE 59
+
+/* APFv8: Arm or clear this interface's one-shot timer for a future packet-less
+ * timer run (APF_INTERNAL_STATE_TIMER set in m[7]). Valid in both packet and
+ * timer runs.
+ *
+ * R=0 (settimer): fire in [now + R0 .. now + R0 + R1].
+ *   R0: delay in ticks [APF_TICKS_PER_SECOND .. APF_TICKS_PER_DAY] (1 s .. 1 day).
+ *   R1: allowed lateness (precision) in ticks [0 .. 6 * APF_TICKS_PER_HOUR].
+ *   Out-of-range inputs abort the run.
+ *   If a timer is already armed, pulls in the start and deadline separately
+ *   (min start, min deadline); never pushes either later.
+ * R=1 (cleartimer): cancel this interface's pending timer (R0/R1 ignored),
+ *   including any pending timer from other tasks or apf_write().
+ *
+ * To overwrite an armed timer (e.g. push it out), run cleartimer then settimer.
+ * Arm the timer before allocate/transmit, since a failed send aborts the run.
+ * Timer runs must recompute all logical deadlines, since the timer may fire
+ * for whichever task was earliest.
+ * e.g. "settimer delay=r0, precision=r1", "cleartimer"
+ */
+#define SETTIMER_EXT_OPCODE 60
+
+/* next-nan only: next/ treats 61 as an unknown extended opcode.
+ * Searches TLV chain [R0, min(R1, packet_len)) for the first TLV of type imm4.
+ * R=0 (jtlvne): jump if not found or malformed; R=1 (jtlveq): jump if found.
+ * On hit, sets R0 = value offset, R1 = value length (unchanged otherwise).
+ * imm1: Extended opcode (1/2/4 B per len_field); imm2: Jump offset (same width; 4 B backward).
+ * imm3(u8): TLV config byte (reserved bits or LE without L2B -> EXCEPTION; see apf_tlv.h):
+ *   Bit:    7     6     5     4     3     2     1     0
+ *        +-----------+-----+-----------+-----+-----+-----+
+ *        | Res (=0)  | Inc | UnitShift | LE  | L2B | =0  |
+ *        +-----------+-----+-----------+-----+-----+-----+
+ *   L2B (0x02): 2B Length (else 1B); LE (0x04): little-endian (requires L2B);
+ *   UnitShift (bits 3-4): unit = 1 << n B (0..3); Inc (0x20): Length includes Type + Length.
+ *   Common: 0x00 (802.11 IE), 0x06 (NAN attr), 0x38 (ICMPv6 ND option).
+ * imm4(u8): Type to find.
+ * e.g.: "jtlvne r0, r1, done, config=0x06, type=0x03"
+ *       ('add r0, r1' + reload R1 limit: next TLV; 'add r1, r0; add r0, N': nested chain)
+ */
+#define JTLVMATCH_EXT_OPCODE 61
+
+/* APFv8: Register <-> memory-slot ALU operations across all 16 temporary slots m[0..15].
+ * Each operation occupies a 16-opcode block: imm = BASE + slot (slot in 0..15).
+ * R selects the register operand (R0 or R1) and preserves the other register.
+ *
+ * 2-byte encoding (len_field = 1, imm in 128..255):
+ *   ADD_R_M_EXT_OPCODE_BASE    (128..143): REG += m[slot]        ("add r0, m[6]")
+ *   ADD_M_R_EXT_OPCODE_BASE    (144..159): m[slot] += REG        ("add m[10], r0")
+ *   SUB_R_M_EXT_OPCODE_BASE    (160..175): REG -= m[slot]        ("sub r0, m[6]")
+ *   SUB_M_R_EXT_OPCODE_BASE    (176..191): m[slot] -= REG        ("sub m[0], r0")
+ *   OR_R_M_EXT_OPCODE_BASE     (192..207): REG |= m[slot]        ("or r0, m[1]")
+ *   OR_M_R_EXT_OPCODE_BASE     (208..223): m[slot] |= REG        ("or m[1], r0")
+ *   ANDNOT_R_M_EXT_OPCODE_BASE (224..239): REG &= ~m[slot]       ("andnot r0, m[1]")
+ *   ANDNOT_M_R_EXT_OPCODE_BASE (240..255): m[slot] &= ~REG       ("andnot m[1], r0")
+ *
+ * 3-byte encoding (len_field = 2, imm in 256..319):
+ *   MIN_R_M_EXT_OPCODE_BASE    (256..271): REG = min(REG, m[s])  ("min r0, m[0]")   (unsigned)
+ *   MIN_M_R_EXT_OPCODE_BASE    (272..287): m[s] = min(m[s], REG) ("min m[0], r0")   (unsigned)
+ *   MAX_R_M_EXT_OPCODE_BASE    (288..303): REG = max(REG, m[s])  ("max r0, m[0]")   (unsigned)
+ *   MAX_M_R_EXT_OPCODE_BASE    (304..319): m[s] = max(m[s], REG) ("max m[0], r0")   (unsigned)
+ */
+#define MEM_ALU_EXT_OPCODE_BASE    128
+#define ADD_R_M_EXT_OPCODE_BASE    128
+#define ADD_M_R_EXT_OPCODE_BASE    144
+#define SUB_R_M_EXT_OPCODE_BASE    160
+#define SUB_M_R_EXT_OPCODE_BASE    176
+#define OR_R_M_EXT_OPCODE_BASE     192
+#define OR_M_R_EXT_OPCODE_BASE     208
+#define ANDNOT_R_M_EXT_OPCODE_BASE 224
+#define ANDNOT_M_R_EXT_OPCODE_BASE 240
+#define MIN_R_M_EXT_OPCODE_BASE    256
+#define MIN_M_R_EXT_OPCODE_BASE    272
+#define MAX_R_M_EXT_OPCODE_BASE    288
+#define MAX_M_R_EXT_OPCODE_BASE    304
+#define MEM_ALU_EXT_OPCODE_END     320
+
+/* APFv8: Set or clear a single bit in temporary memory slot m[0..15].
+ * Preserves R0 and R1.
+ *   Encoding: [EXT_OPCODE<<3 | 2<<1 | R] [be16 imm]  (3 bytes)
+ *   imm = MEMBIT_EXT_OPCODE_BASE + (slot << 5) + bit  (512..1023)
+ *     slot in 0..15, bit in 0..31
+ *   R=0 (setbit): m[slot] |=  (1u << bit)
+ *   R=1 (clrbit): m[slot] &= ~(1u << bit)
+ * e.g. "setbit m[0], 5", "clrbit m[7], 1", "setbit m[15], 31"
+ */
+#define MEMBIT_EXT_OPCODE_BASE 512
+#define MEMBIT_EXT_OPCODE_END  1024
 
 // This extended opcode is used to implement PKTDATACOPY_OPCODE
 #define PKTDATACOPYIMM_EXT_OPCODE 65536
@@ -749,8 +893,9 @@ static int csum_and_return_dscp(u8* const pkt,
     return 0;
 }
 // End include of apf_checksum.h
+#include "apf_tlv.h"
 
-#define APF_VERSION 20261110
+#define APF_VERSION 20261204
 
 // User hook for interpreter debug tracing.
 #ifdef APF_TRACE_HOOK
@@ -821,6 +966,7 @@ typedef struct {
     u32 R[2];          // Register values.
     memory_type mem;   // Memory slot values.  (array of u32s)
     // Note: any extra u16s go here, then u8s
+    u8 tx_to_host;     // tx_buf is for the host (ALLOCATE_RX), not for transmit
 } apf_context;
 
 void apf_get_info(struct apf_info *info) {
@@ -917,7 +1063,7 @@ int apf_read(const struct apf_state *state, u32 offset, u8 *buf, u32 length) {
 }
 FOR_KERNEL(apf_read)
 
-static void apf_recalculate_global_timer(void);
+static void apf_recalculate_global_timer(bool force);
 
 // TODO - think about what this should return
 int apf_write(struct apf_state *state, s32 offset, const u8 *buf, u32 length) {
@@ -929,11 +1075,15 @@ int apf_write(struct apf_state *state, s32 offset, const u8 *buf, u32 length) {
         state->program_len = 0;  // TODO maybe only ifdef APF_LOCK
         // Note: memory past length (counters and data region) is intentionally
         // preserved across program reinstallation and not zeroed out.
-        state->timer_set = false;
         memcpy(state->ram, buf, length);
         state->program_install_time = apf_get_time_in_ticks();
         state->program_len = length;
-        apf_recalculate_global_timer();
+        // Replace the old program's timer with one that fires right away, so the new program
+        // runs and can arm its own timer.
+        state->next_timer_abs = state->program_install_time;
+        state->timer_precision = 0;
+        state->timer_set = true;
+        apf_recalculate_global_timer(false);
         return 0;
     }
     if ((u32)offset + length < (u32)offset) return -1;
@@ -980,13 +1130,17 @@ static bool before(u32 a, u32 b) {
     return (s32)(a - b) < 0;
 }
 
-// TODO: needs another thorough code review
-static void apf_recalculate_global_timer(void) {
+// 'force' arms the firmware timer even if unchanged, eg. because the armed one already fired.
+static void apf_recalculate_global_timer(bool force) {
     bool any_timer_set = false;
     u32 timer_abs = 0;
     u32 timer_end = 0;
 
     apf_global_lock();
+    // before() below needs all timer starts and deadlines to be within 2^31 ticks (~1.51 days)
+    // of each other. That is fine: timers are for wakeups, and none needs to be more than about
+    // a day out, since the APF program is reloaded at least once a day anyway (eg. for DHCP
+    // renewal, RA processing, IPv6 privacy address rotation).
     for (struct apf_state *state = apf_state_list_head; state; state = state->next) {
         if (!state->timer_set) continue;
 
@@ -1003,7 +1157,8 @@ static void apf_recalculate_global_timer(void) {
 
     if (any_timer_set) {
         u32 precision = timer_end - timer_abs;
-        bool need_to_arm = !apf_global_timer_set
+        bool need_to_arm = force
+            || !apf_global_timer_set
             || (apf_global_next_timer_abs != timer_abs)
             || (apf_global_timer_precision != precision);
 
@@ -1014,6 +1169,8 @@ static void apf_recalculate_global_timer(void) {
         if (need_to_arm) {
             u32 diff = do_apf_ticks_until_next_timer_event(&precision);
 
+            // Arm after dropping the lock (also below), so that apf_set_timer() may be slow or
+            // take firmware locks. See apf_set_timer() in apf_interpreter.h.
             apf_global_unlock();
             apf_set_timer(diff, precision);
             return;
@@ -1050,7 +1207,7 @@ void apf_disable(struct apf_state *state) {
 
     apf_free_state(ctx, state, total_size);
 
-    apf_recalculate_global_timer();
+    apf_recalculate_global_timer(false);
 }
 FOR_KERNEL(apf_disable)
 
@@ -1070,6 +1227,9 @@ void apf_resume(struct apf_state *state) {
 }
 FOR_KERNEL(apf_resume)
 
+static int apf_run_program(struct apf_state *state, const u8 *const packet, const u32 packet_len,
+                           const u32 internal_state);
+
 // TODO: require lock to be held when called
 static bool do_apf_process_timer_event(u32 current_time) {
     apf_global_lock();
@@ -1079,17 +1239,18 @@ static bool do_apf_process_timer_event(u32 current_time) {
         // If the next timer is in the future (accounting for wrap-around), skip this state.
         if (before(current_time, state->next_timer_abs)) continue;
 
-        // TODO: Implement the actual trigger timer logic for 'state' here.
-        // For example, executing a specific APF handler or program.
-
         // Clear the timer for this state to prevent an infinite loop.
         // The APF program is responsible for setting a new timer if needed.
         state->timer_set = false;
         apf_global_unlock();
+
+        apf_run_program(state, NULL, 0, APF_INTERNAL_STATE_TIMER
+                        | (state->suspended ? APF_INTERNAL_STATE_SUSPENDED : 0));
         return true;
     }
     apf_global_unlock();
-    apf_recalculate_global_timer();
+    // The firmware timer which started this round has fired, so arm the next one (if any).
+    apf_recalculate_global_timer(true);
     return false;
 }
 
@@ -1103,9 +1264,19 @@ bool apf_process_timer_event(void) {
 FOR_KERNEL(apf_process_timer_event)
 
 static inline int do_transmit_buffer(apf_context *ctx, u32 pkt_len, u8 dscp) {
-    int ret = apf_transmit_tx_buffer(ctx->caller_ctx, ctx->tx_buf, pkt_len, dscp, UNICAST_RETURN);
+    int ret;
+    if (ctx->tx_to_host) {
+        ret = apf_transmit_rx_buffer(ctx->caller_ctx, ctx->tx_buf, pkt_len, dscp);
+    } else {
+        // Timer runs have no packet to reply to, so send to the destination MAC (unicast or
+        // group).
+        const apf_transmit_type type = ctx->packet ? UNICAST_RETURN
+                                     : (ctx->tx_buf[0] & 1) ? MULTICAST : UNICAST_OTHER;
+        ret = apf_transmit_tx_buffer(ctx->caller_ctx, ctx->tx_buf, pkt_len, dscp, type);
+    }
     ctx->tx_buf = NULL;
     ctx->tx_buf_len = 0;
+    ctx->tx_to_host = 0;
     return ret;
 }
 
@@ -1136,7 +1307,22 @@ static inline u8 read_packet_u8(apf_context *ctx, u32 ofs) {
     return ctx->packet[ofs];
 }
 
-static int do_apf_run(apf_context *ctx) {
+APF_STATIC_ASSERT(APF_JMEM_EQ == 0 && APF_JMEM_GT == 1 &&
+                  APF_JMEM_ANY == 2 && APF_JMEM_LT_ALL == 3 &&
+                  APF_JMEM_VAL_R0 == 0 && APF_JMEM_VAL_U8 == 1 &&
+                  APF_JMEM_VAL_BE16 == 2 && APF_JMEM_VAL_BE32 == 3);
+APF_STATIC_ASSERT(LDM_EXT_OPCODE == 0 && STM_EXT_OPCODE == 16 && MEMORY_ITEMS == 16 &&
+                  MEM_ALU_EXT_OPCODE_BASE == 128 &&
+                  ADD_R_M_EXT_OPCODE_BASE == 128 && ADD_M_R_EXT_OPCODE_BASE == 144 &&
+                  SUB_R_M_EXT_OPCODE_BASE == 160 && SUB_M_R_EXT_OPCODE_BASE == 176 &&
+                  OR_R_M_EXT_OPCODE_BASE == 192 && OR_M_R_EXT_OPCODE_BASE == 208 &&
+                  ANDNOT_R_M_EXT_OPCODE_BASE == 224 && ANDNOT_M_R_EXT_OPCODE_BASE == 240 &&
+                  MIN_R_M_EXT_OPCODE_BASE == 256 && MIN_M_R_EXT_OPCODE_BASE == 272 &&
+                  MAX_R_M_EXT_OPCODE_BASE == 288 && MAX_M_R_EXT_OPCODE_BASE == 304 &&
+                  MEM_ALU_EXT_OPCODE_END == 320 &&
+                  MEMBIT_EXT_OPCODE_BASE == 512 && MEMBIT_EXT_OPCODE_END == 1024);
+
+static int do_apf_run(apf_context *ctx, struct apf_state *state) {
 // Is offset within ram bounds?
 #define IN_RAM_BOUNDS(p) (ENFORCE_UNSIGNED(p) && (p) < ctx->ram_len)
 // Is offset within packet bounds?
@@ -1271,7 +1457,7 @@ static int do_apf_run(apf_context *ctx) {
             if (reg_num && !ctx->v6) {  // APFv6+
                 // First invocation of APFv6 jmpdata instruction
                 counter[-1] = 0x12345678;  // endianness marker
-                counter[-2]++;  // total packets ++
+                if (ctx->packet) counter[-2]++;  // total packets ++ (timer runs have no packet)
                 ctx->v6 = (u8)true;
             }
             // This can jump backwards. Infinite looping prevented by instructions_remaining.
@@ -1380,11 +1566,27 @@ static int do_apf_run(apf_context *ctx) {
             imm = PKTDATACOPYIMM_EXT_OPCODE;
             FALLTHROUGH;
           case EXT_OPCODE:
-            if (// imm >= LDM_EXT_OPCODE &&  -- but note imm is u32 and LDM_EXT_OPCODE is 0
-                imm < (LDM_EXT_OPCODE + MEMORY_ITEMS)) {
-                REG = ctx->mem.slot[imm - LDM_EXT_OPCODE];
-            } else if (imm >= STM_EXT_OPCODE && imm < (STM_EXT_OPCODE + MEMORY_ITEMS)) {
-                ctx->mem.slot[imm - STM_EXT_OPCODE] = REG;
+            if (imm < (STM_EXT_OPCODE + MEMORY_ITEMS) ||
+                (imm >= MEM_ALU_EXT_OPCODE_BASE && imm < MEM_ALU_EXT_OPCODE_END) ||
+                (imm >> 9) == 1u) {
+                const bool is_bit = (imm >= MEMBIT_EXT_OPCODE_BASE);
+                u32 *const slot = &ctx->mem.slot[is_bit ? ((imm >> 5) & 15u) : (imm & 15u)];
+                const u32 to_mem = is_bit || ((imm >> 4) & 1u);
+                u32 *const dst = to_mem ? slot : &REG;
+                const u32 src = is_bit ? (1u << (imm & 31u)) : (to_mem ? REG : *slot);
+                u32 v = *dst;
+                if (imm < (STM_EXT_OPCODE + MEMORY_ITEMS)) {
+                    v = src;
+                } else {
+                    const u32 k = is_bit ? (2u + reg_num) : ((imm - MEM_ALU_EXT_OPCODE_BASE) >> 5);
+                    if (k == 0) v += src;
+                    else if (k == 1) v -= src;
+                    else if (k == 2) v |= src;
+                    else if (k == 3) v &= ~src;
+                    else if (k == 4) { if (src < v) v = src; }
+                    else { if (src > v) v = src; }
+                }
+                *dst = v;
             } else switch (imm) {
               case NOT_EXT_OPCODE: REG = ~REG;      break;
               case NEG_EXT_OPCODE: REG = -REG;      break;
@@ -1396,6 +1598,7 @@ static int do_apf_run(apf_context *ctx) {
                 break;
               }
               case ALLOCATE_EXT_OPCODE:
+              case ALLOCATE_RX_EXT_OPCODE:
               do_allocate:
                 ASSERT_RETURN(ctx->tx_buf == NULL);
                 if (opcode == ALLOC_XMIT_OPCODE) {
@@ -1407,9 +1610,14 @@ static int do_apf_run(apf_context *ctx) {
                 }
                 // checksumming functions require minimum 274 byte buffer for correctness
                 if (ctx->tx_buf_len < 274) ctx->tx_buf_len = 274;
-                ctx->tx_buf = apf_allocate_tx_buffer(ctx->caller_ctx, ctx->tx_buf_len);
+                // ALLOC_XMIT reaches here with its own imm, so check the opcode too.
+                ctx->tx_to_host = (opcode != ALLOC_XMIT_OPCODE && imm == ALLOCATE_RX_EXT_OPCODE);
+                ctx->tx_buf = ctx->tx_to_host
+                        ? apf_allocate_rx_buffer(ctx->caller_ctx, ctx->tx_buf_len)
+                        : apf_allocate_tx_buffer(ctx->caller_ctx, ctx->tx_buf_len);
                 if (!ctx->tx_buf) {  // allocate failure
                     ctx->tx_buf_len = 0;
+                    ctx->tx_to_host = 0;
                     counter[-3]++;
                     return EXCEPTION;
                 }
@@ -1477,6 +1685,7 @@ static int do_apf_run(apf_context *ctx) {
                 ASSERT_RETURN(ctx->tx_buf);
                 ASSERT_IN_OUTPUT_BOUNDS(dst_offs, copy_len);
                 if (reg_num == 0) {  // copy from packet
+                    ASSERT_RETURN(ctx->packet);
                     ASSERT_RETURN(pktcopy_src_offset + copy_len <= ctx->packet_len &&
                                   pktcopy_src_offset + copy_len >= pktcopy_src_offset);
                     memcpy(ctx->tx_buf + dst_offs, ctx->packet + pktcopy_src_offset, copy_len);
@@ -1574,6 +1783,54 @@ static int do_apf_run(apf_context *ctx) {
                 ctx->except_buf_sz = decode_be16(ctx);
                 break;
               }
+              case SETTIMER_EXT_OPCODE: {
+                if (reg_num) {
+                    // R=1: cleartimer (cancel this interface's pending timer).
+                    state->timer_set = false;
+                    break;
+                }
+
+                const u32 delay = ctx->R[0];
+                const u32 precision = ctx->R[1];
+                // 1 s floor ensures apf_process_timer_event() loops end.
+                // 1 day delay + 6 h precision <= 30 h, within before()'s ~1.51 day range.
+                const u32 min_delay = APF_TICKS_PER_SECOND;
+                const u32 max_delay = APF_TICKS_PER_DAY;
+                const u32 max_precision = 6u * APF_TICKS_PER_HOUR;
+                if (delay < min_delay || delay > max_delay) return EXCEPTION;
+                if (precision > max_precision) return EXCEPTION;
+
+                const u32 new_abs = apf_get_time_in_ticks() + delay;
+                if (!state->timer_set) {
+                    state->next_timer_abs = new_abs;
+                    state->timer_precision = precision;
+                    state->timer_set = true;
+                } else {
+                    // Pull in start and deadline if the new window is earlier
+                    // (same rule as apf_recalculate_global_timer()).
+                    const u32 new_end = new_abs + precision;
+                    u32 abs = state->next_timer_abs;
+                    u32 end = abs + state->timer_precision;
+                    if (before(new_abs, abs)) abs = new_abs;
+                    if (before(new_end, end)) end = new_end;
+                    state->next_timer_abs = abs;
+                    state->timer_precision = end - abs;
+                }
+                break;
+              }
+              case JTLVMATCH_EXT_OPCODE: {  // 61
+                const u32 jump_offs = decode_imm(ctx, imm_len);  // at worst 8 B past prog_len
+                const u8 config = DECODE_U8();                   // at worst 9 B past prog_len
+                const u8 target_type = DECODE_U8();              // at worst 10 B past prog_len
+                if (ctx->pc > ctx->program_len) return EXCEPTION;
+                // Helper reads R0/R1 by value and writes outputs only on match.
+                const match_result_type rst = apf_internal_find_tlv(
+                        ctx->packet, ctx->packet_len, ctx->R[0], ctx->R[1], config, target_type,
+                        &ctx->R[0], &ctx->R[1]);
+                if (rst == error_program) return EXCEPTION;
+                if ((rst == match) == reg_num) ctx->pc += jump_offs;
+                break;
+              }
               default:  // Unknown extended opcode
                 return EXCEPTION;  // Bail out
             }
@@ -1626,6 +1883,40 @@ static int do_apf_run(apf_context *ctx) {
           case ALLOC_XMIT_OPCODE:
             if (reg_num) goto do_allocate; else goto do_transmit;
             break;
+          case JMBIT_OPCODE:
+          case JMEM_OPCODE: {
+            const u8 ctrl = DECODE_U8();  // at worst 5 bytes past prog_len
+            const bool is_bit = (opcode == JMBIT_OPCODE);
+            u32 v = ctx->mem.slot[ctrl >> (is_bit ? 5 : 4)];
+            u32 y, op;
+            bool cond;
+            if (is_bit) {
+                y = 1u << (ctrl & 31);
+                op = APF_JMEM_ANY;
+            } else {
+                const u32 vlf = ctrl & 3u;
+                op = (ctrl >> 2) & 3u;
+                // 0 -> R0, 1 -> u8, 2 -> be16, 3 -> be32 (at worst 9 bytes past prog_len)
+                if (vlf) {
+                    y = decode_imm(ctx, ((vlf + 1u) >> 2) + vlf);
+                } else {
+                    y = ctx->R[0];
+                    if (op == APF_JMEM_LT_ALL) {
+                        u32 t = v;
+                        v = y;
+                        y = t;
+                        op = APF_JMEM_GT;
+                    }
+                }
+            }
+            if (ctx->pc > ctx->program_len) return EXCEPTION;
+            if (op >= APF_JMEM_ANY) v &= y;
+            cond = op == APF_JMEM_GT  ? (v > y)
+                 : op == APF_JMEM_ANY ? (v != 0)
+                                      : (v == y);
+            if (cond == (reg_num != 0)) ctx->pc += imm;
+            break;
+          }
           default:  // Unknown opcode
             return EXCEPTION;  // Bail out
         }
@@ -1635,14 +1926,9 @@ static int do_apf_run(apf_context *ctx) {
     return EXCEPTION;
 }
 
-
-int apf_run_packet(struct apf_state *state, const u8 *const packet, const u32 packet_len) {
-    if (!state) return EXCEPTION;
-
-    // Any valid ethernet packet should be at least ETH_HLEN long...
-    if (!packet) return EXCEPTION;
-    if (packet_len < ETH_HLEN) return EXCEPTION;
-
+// Runs the program of 'state' over 'packet' (NULL and length 0 for timer runs).
+static int apf_run_program(struct apf_state *state, const u8 *const packet, const u32 packet_len,
+                           const u32 internal_state) {
     // Due to direct 32-bit read/write access to counters at end of ram
     // APFv6 interpreter requires program & ram_len to be 4 byte aligned.
     if (3 & (uintptr_t)state->ram) return EXCEPTION;
@@ -1654,7 +1940,9 @@ int apf_run_packet(struct apf_state *state, const u8 *const packet, const u32 pa
     // We also don't want garbage like program_len == 0xFFFFFFFF
     if ((state->program_len | state->ram_size) >> 31) return EXCEPTION;
 
-    const u32 filter_age_16384ths = apf_get_time_in_ticks() - state->program_install_time;
+    // Read the clock once, so slots #6 and #9 agree.
+    const u32 now = apf_get_time_in_ticks();
+    const u32 filter_age_16384ths = now - state->program_install_time;
 
     apf_context apf_ctx = {
         .ptr_size = (u8)sizeof(void*),
@@ -1665,32 +1953,64 @@ int apf_run_packet(struct apf_state *state, const u8 *const packet, const u32 pa
         .packet = packet,
         .packet_len = packet_len,
         .mem.named = {
+            .current_time_16384ths = now,
+            .internal_state = internal_state,
+            .apf_version = APF_VERSION,
+            .filter_age_16384ths = filter_age_16384ths,
             .program_size = state->program_len,
             .ram_len = state->ram_size,
             .packet_size = packet_len,
-            .apf_version = APF_VERSION,
             .filter_age = filter_age_16384ths >> 14,
-            .filter_age_16384ths = filter_age_16384ths,
-            .internal_state = state->suspended ? APF_INTERNAL_STATE_SUSPENDED : 0
         }
     };
 
-    int ret = do_apf_run(&apf_ctx);
+    const bool orig_timer_set = state->timer_set;
+    const u32 orig_next_timer_abs = state->next_timer_abs;
+    const u32 orig_timer_precision = state->timer_precision;
+
+    int ret = do_apf_run(&apf_ctx, state);
     if (apf_ctx.tx_buf) do_discard_buffer(&apf_ctx);
     // Convert any exceptions internal to the program to just normal 'PASS'
     if (ret >= EXCEPTION) {
         u16 buf_size = apf_ctx.except_buf_sz;
-        if (buf_size >= sizeof(apf_ctx) && apf_ctx.program_len + buf_size <= apf_ctx.ram_len) {
+        // Timer runs (NULL packet) do not write the exception dump, so that it keeps the dump
+        // of the last real packet:
+        // - Installing a program fires its timer, so every install causes one timer run.
+        // - Programs that do not check APF_INTERNAL_STATE_TIMER (eg. all programs before
+        //   APFv8) read the packet first, so that run aborts at its first packet load.
+        // - Writing the dump there would replace the real packet's dump on every install.
+        // - Programs cannot be trusted to check the bit: NetworkStack and the firmware update
+        //   separately, so a new interpreter can still run programs from an old NetworkStack.
+        if (packet && buf_size >= sizeof(apf_ctx)
+                && apf_ctx.program_len + buf_size <= apf_ctx.ram_len) {
             u8* buf = apf_ctx.program + apf_ctx.program_len;
             memcpy(buf, &apf_ctx, sizeof(apf_ctx));
             buf_size -= sizeof(apf_ctx);
             buf += sizeof(apf_ctx);
             if (buf_size > apf_ctx.packet_len) buf_size = apf_ctx.packet_len;
-            memcpy(buf, apf_ctx.packet, buf_size);
+            if (buf_size) memcpy(buf, apf_ctx.packet, buf_size);
         }
         ret = PASS;
     }
+    // Timer runs recalculate at the end of apf_process_timer_event(); packet runs
+    // must recalculate here if settimer/cleartimer changed this interface's timer.
+    if (packet && (state->timer_set != orig_timer_set ||
+                   (state->timer_set && (state->next_timer_abs != orig_next_timer_abs ||
+                                         state->timer_precision != orig_timer_precision)))) {
+        apf_recalculate_global_timer(false);
+    }
     return ret;
+}
+
+int apf_run_packet(struct apf_state *state, const u8 *const packet, const u32 packet_len) {
+    if (!state) return EXCEPTION;
+
+    // Any valid ethernet packet should be at least ETH_HLEN long...
+    if (!packet) return EXCEPTION;
+    if (packet_len < ETH_HLEN) return EXCEPTION;
+
+    return apf_run_program(state, packet, packet_len,
+                           state->suspended ? APF_INTERNAL_STATE_SUSPENDED : 0);
 }
 FOR_KERNEL(apf_run_packet)
 

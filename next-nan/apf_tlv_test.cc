@@ -21,7 +21,7 @@
 #include <gtest/gtest.h>
 
 #include "apf_interpreter.h"
-#include "apf_defs.h"
+#include "test_program.h"
 #include "apf_sda.h"
 #include "apf_tlv.h"
 #include "test_nan_frames.h"
@@ -30,7 +30,6 @@ namespace apf {
 
 // TLV formats: the format byte of apf_internal_find_tlv().
 constexpr uint8_t kIeFormat = 0x00;   // IEEE 802.11 elements: 1-byte Element ID and Length
-constexpr uint8_t kNanFormat = 0x06;  // NAN attributes: 2-byte little-endian Length
 constexpr uint8_t kNdFormat = 0x38;   // ND options: Length in units of 8 bytes, with the header
 
 // A target type that fits no Type field: the call checks the whole chain.
@@ -997,10 +996,10 @@ TEST(ApfTlvTest, AllValidFormatBytes) {
     EXPECT_EQ(valid_count, 24u);
 }
 
-TEST(ApfTlvTest, Icmpv6RouterAdvertisementPacket) {
-    // Full Ethernet + IPv6 + ICMPv6 Router Advertisement (type 134) carrying SLLA (1), MTU (5),
-    // PIO (3), and RDNSS (25) options, plus 4 trailing bytes past the IPv6 Payload Length.
-    std::vector<uint8_t> packet = {
+// Full Ethernet + IPv6 + ICMPv6 Router Advertisement (type 134) carrying SLLA (1), MTU (5),
+// PIO (3, value 88..117), and RDNSS (25, value 120..141), plus 4 trailing bytes past offset 142.
+static std::vector<uint8_t> SampleRouterAdvertisementPacket() {
+    return {
         // Ethernet header (14 bytes, offsets 0..13)
         0x33, 0x33, 0x00, 0x00, 0x00, 0x01,  // dst 33:33:00:00:00:01 (all-nodes multicast)
         0x02, 0x11, 0x22, 0x33, 0x44, 0x55,  // src router MAC
@@ -1038,6 +1037,10 @@ TEST(ApfTlvTest, Icmpv6RouterAdvertisementPacket) {
         // Offset 142: 4 trailing bytes past the IPv6 payload (e.g. trailer/FCS)
         0x00, 0x00, 0x00, 0x00,
     };
+}
+
+TEST(ApfTlvTest, Icmpv6RouterAdvertisementPacket) {
+    const std::vector<uint8_t> packet = SampleRouterAdvertisementPacket();
     const uint32_t len = static_cast<uint32_t>(packet.size());
     const uint32_t payload_len = static_cast<uint32_t>((packet[18] << 8) | packet[19]);
     const uint32_t options_ofs = ETH_HLEN + IPV6_HLEN + 16;  // 70
@@ -1168,6 +1171,287 @@ TEST(ApfTlvTest, IterationLeapfrog) {
     // Iteration 3: resume at 13, no more Type 0x03
     EXPECT_EQ(Find(packet, len, value_ofs + value_len, len, kIeFormat, 0x03, &value_ofs,
                    &value_len), nomatch);
+}
+
+// --- JTLVMATCH opcode tests (run via apf_run_packet() while apf_run_mgmt() is a stub) ---
+
+static std::vector<uint8_t> NanPacket(const std::vector<uint8_t>& attrs) {
+    std::vector<uint8_t> pkt(14, 0);  // apf_run_packet() requires >= ETH_HLEN (14) bytes
+    pkt.insert(pkt.end(), attrs.begin(), attrs.end());
+    return pkt;
+}
+
+// Cluster (0x01) @14, SDA (0x03) @24 (val 27..35), Type 0xff @36 (val 39..40); total 41 B.
+static const std::vector<uint8_t> kGoodNan = NanPacket({
+    0x01, 0x07, 0x00, 0x50, 0x6f, 0x9a, 0x01, 0x00, 0x00, 0x01,
+    0x03, 0x09, 0x00, 0x68, 0x53, 0x1c, 0x27, 0x7d, 0xcf, 0x01, 0x00, 0x00,
+    0xff, 0x02, 0x00, 0xaa, 0xbb,
+});
+// Cluster (0x01) @14, then a truncated attribute claiming 16 B where 12 remain (hiding 0x03).
+static const std::vector<uint8_t> kBadNan = NanPacket({
+    0x01, 0x07, 0x00, 0x50, 0x6f, 0x9a, 0x01, 0x00, 0x00, 0x01,
+    0x12, 0x10, 0x00,
+    0x03, 0x09, 0x00, 0x68, 0x53, 0x1c, 0x27, 0x7d, 0xcf, 0x01, 0x00, 0x00,
+});
+
+static Program Start() { return Program().Data0().Li(0, 14).Li(1, -1); }
+
+static Seen RunJtlv(const std::vector<uint8_t>& pkt, int32_t r0, int32_t r1, int r, uint8_t config,
+                    uint8_t type, bool limit_from_slot = false) {
+    Program p;
+    p.Data0().Li(0, r0);
+    if (limit_from_slot) {
+        p.Ldm(1, kPacketSizeSlot);
+    } else {
+        p.Li(1, r1);
+    }
+    return RunAndReadBack(p.Jtlv(r, config, type, "jumped")
+                                  .Stdw(0, kR0).Stdw(1, kR1).Drop(kFellThrough)
+                                  .Label("jumped").Stdw(0, kR0).Stdw(1, kR1).Drop(kJumped)
+                                  .Build(),
+                          pkt);
+}
+
+TEST(ApfTlvOpcodeTest, JumpSensesAndRegisters) {
+    const struct {
+        const std::vector<uint8_t>* pkt;
+        int32_t r0;
+        int32_t r1;
+        uint8_t type;
+        bool found;
+        uint32_t exp_r0;
+        uint32_t exp_r1;
+    } cases[] = {
+        {&kGoodNan, 14, -1, 0x03, true, 27, 9},
+        {&kGoodNan, 14, -1, 0xff, true, 39, 2},
+        {&kGoodNan, 14, 300, 0x05, false, 14, 300},         // miss
+        {&kBadNan, 14, 300, 0x03, false, 14, 300},          // malformed -> not found
+        {&kGoodNan, 41, -1, 0x03, false, 41, 0xFFFFFFFFu},  // empty at packet end
+        {&kGoodNan, 24, 24, 0x03, false, 24, 24},           // empty at limit
+        {&kGoodNan, 42, -1, 0x03, false, 42, 0xFFFFFFFFu},  // past packet end
+        {&kGoodNan, -1, -1, 0x03, false, 0xFFFFFFFFu, 0xFFFFFFFFu},
+        {&kGoodNan, 25, 24, 0x03, false, 25, 24},           // past limit
+    };
+    for (const auto& c : cases) {
+        for (const int r : {0, 1}) {
+            const Seen s = RunJtlv(*c.pkt, c.r0, c.r1, r, kNanFormat, c.type);
+            EXPECT_EQ(s.jumped, c.found == (r == 1)) << "r0=" << c.r0 << " r=" << r;
+            EXPECT_EQ(s.r0, c.exp_r0);
+            EXPECT_EQ(s.r1, c.exp_r1);
+        }
+    }
+}
+
+TEST(ApfTlvOpcodeTest, LoopsNestedAndFormats) {
+    // Cluster, SDA #1 (27), Proxy Meta (39: NMI + nested SDA #3 at 48), SDA #2 (66).
+    const std::vector<uint8_t> pkt = NanPacket({
+        0x01, 0x07, 0x00, 0x50, 0x6f, 0x9a, 0x01, 0x00, 0x00, 0x01,
+        0x03, 0x09, 0x00, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x01, 0x00, 0x00,
+        0x33, 0x18, 0x00, 0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0x03, 0x09, 0x00, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x03, 0x00, 0x00,
+        0x0e, 0x03, 0x00, 0x03, 0x00, 0x00,
+        0x03, 0x09, 0x00, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x02, 0x00, 0x00,
+        0x12, 0x04, 0x00, 0x11, 0x22, 0x33, 0x44,
+    });
+    // Forward jtlvne loop and backward jtlveq (4-byte offset) loop return (count=2, last_ofs=66).
+    const std::vector<uint8_t> fwd_loop = Start().Stm(1, 1)
+            .Label("loop").JtlvNe(kNanFormat, 0x03, "done")
+            .Stm(0, 2).Ldm(0, 3).AddImm(0, 1).Stm(0, 3).Ldm(0, 2)
+            .Add(0).Ldm(1, 1).Jmp("loop")
+            .Label("done").Ldm(0, 3).Ldm(1, 2).Stdw(0, kR0).Stdw(1, kR1).Drop(kJumped).Build();
+    const std::vector<uint8_t> bwd_loop = Start().Stm(1, 1).Jmp("check")
+            .Label("body").Stm(0, 2).Ldm(0, 3).AddImm(0, 1).Stm(0, 3).Ldm(0, 2)
+            .Add(0).Ldm(1, 1)
+            .Label("check").Jtlv(1, kNanFormat, 0x03, "body", 4)
+            .Ldm(0, 3).Ldm(1, 2).Stdw(0, kR0).Stdw(1, kR1).Drop(kJumped).Build();
+    for (const auto& prog : {fwd_loop, bwd_loop}) {
+        const Seen s = RunAndReadBack(prog, pkt);
+        EXPECT_TRUE(s.jumped);
+        EXPECT_EQ(s.r0, 2u);
+        EXPECT_EQ(s.r1, 66u);
+    }
+
+    // Nested walks: Proxy Meta (0x06->0x06), WFA IE (0x00->0x06), Element Container (0x06->0x00).
+    auto run_nested = [](const std::vector<uint8_t>& p, uint8_t outer_cfg, uint8_t outer_t,
+                         int8_t skip, uint8_t inner_cfg, uint8_t inner_t) {
+        return RunAndReadBack(Start().JtlvNe(outer_cfg, outer_t, "miss")
+                                      .Add(1).AddImm(0, skip)
+                                      .JtlvNe(inner_cfg, inner_t, "miss")
+                                      .Stdw(0, kR0).Stdw(1, kR1).Drop(kFellThrough)
+                                      .Label("miss").Drop(kJumped).Build(), p);
+    };
+    const Seen pm = run_nested(pkt, kNanFormat, 0x33, 6, kNanFormat, 0x03);
+    EXPECT_FALSE(pm.jumped);
+    EXPECT_EQ(pm.r0, 48u);
+    EXPECT_EQ(pm.r1, 9u);
+
+    const std::vector<uint8_t> vendor_ie = NanPacket({
+        0x00, 0x02, 'h', 'i', 0xdd, 0x10, 0x50, 0x6f, 0x9a, 0x13,
+        0x03, 0x09, 0x00, 0x68, 0x53, 0x1c, 0x27, 0x7d, 0xcf, 0x01, 0x00, 0x00,
+    });
+    const Seen vie = run_nested(vendor_ie, kIeFormat, 0xdd, 4, kNanFormat, 0x03);
+    EXPECT_FALSE(vie.jumped);
+    EXPECT_EQ(vie.r0, 27u);
+    EXPECT_EQ(vie.r1, 9u);
+
+    const std::vector<uint8_t> elem_cont = NanPacket({
+        0x1d, 0x07, 0x00, 0x01, 0xdd, 0x04, 0x50, 0x6f, 0x9a, 0x09,
+    });
+    const Seen ec = run_nested(elem_cont, kNanFormat, 0x1d, 1, kIeFormat, 0xdd);
+    EXPECT_FALSE(ec.jumped);
+    EXPECT_EQ(ec.r0, 20u);
+    EXPECT_EQ(ec.r1, 4u);
+
+    // 2-byte big-endian length >= 256 (260 B) and zero-length (0 B) both step with 'add r0, r1'.
+    std::vector<uint8_t> be16 = NanPacket({0x01, 0x01, 0x04});
+    be16.insert(be16.end(), 260, 0x00);
+    be16.insert(be16.end(), {0x07, 0x00, 0x03, 0xaa, 0xbb, 0xcc});
+    const Seen be_first = RunJtlv(be16, 14, -1, 1, APF_TLV_CONFIG_LEN_2B, 0x01);
+    EXPECT_TRUE(be_first.jumped);
+    EXPECT_EQ(be_first.r0, 17u);
+    EXPECT_EQ(be_first.r1, 260u);
+    const Seen be_next = RunAndReadBack(
+            Start().JtlvNe(APF_TLV_CONFIG_LEN_2B, 0x01, "miss").Add(0).Li(1, -1)
+                    .JtlvNe(APF_TLV_CONFIG_LEN_2B, 0x07, "miss")
+                    .Stdw(0, kR0).Stdw(1, kR1).Drop(kFellThrough)
+                    .Label("miss").Drop(kJumped).Build(), be16);
+    EXPECT_FALSE(be_next.jumped);
+    EXPECT_EQ(be_next.r0, 280u);
+    EXPECT_EQ(be_next.r1, 3u);
+
+    const std::vector<uint8_t> zero_len = NanPacket({
+        0x03, 0x00, 0x00, 0x03, 0x02, 0x00, 0xaa, 0xbb,
+    });
+    const Seen z_first = RunJtlv(zero_len, 14, -1, 1, kNanFormat, 0x03);
+    EXPECT_TRUE(z_first.jumped);
+    EXPECT_EQ(z_first.r0, 17u);
+    EXPECT_EQ(z_first.r1, 0u);
+    const Seen z_next = RunAndReadBack(
+            Start().JtlvNe(kNanFormat, 0x03, "miss").Add(0).Li(1, -1)
+                    .JtlvNe(kNanFormat, 0x03, "miss")
+                    .Stdw(0, kR0).Stdw(1, kR1).Drop(kFellThrough)
+                    .Label("miss").Drop(kJumped).Build(), zero_len);
+    EXPECT_FALSE(z_next.jumped);
+    EXPECT_EQ(z_next.r0, 20u);
+    EXPECT_EQ(z_next.r1, 2u);
+}
+
+TEST(ApfTlvOpcodeTest, CapturedNanSdfAndRouterAdvertisement) {
+    const auto pub158 = Frame(kCapturedPublishSdaOffset158Pkt);
+    const auto pub146 = Frame(kCapturedPublishSdaOffset146Pkt);
+    const auto sub_mf = Frame(kCapturedActiveSubscribeMfPkt);
+    const auto pub_vs = Frame(kCapturedUnsolicitedPublishPkt);
+    const auto sub_bf = Frame(kCapturedSubscribeBfIdx0Pkt);
+    const std::vector<uint8_t> pub158_cut(pub158.begin(), pub158.end() - 1);
+    const struct {
+        const std::vector<uint8_t>* pkt;
+        uint32_t start;
+        uint8_t type;
+        match_result_type expected;
+        uint32_t ofs;
+        uint32_t len;
+    } cases[] = {
+        {&pub158, 30, 0x03, match, 158, 9},
+        {&pub158, 167, 0x03, nomatch, 0, 0},
+        {&pub158, 30, 0x33, nomatch, 0, 0},
+        {&pub146, 30, 0x03, match, 146, 9},
+        {&sub_mf, 30, 0x03, match, 33, 34},
+        {&pub_vs, 30, 0x1a, match, 167, 3},
+        {&sub_bf, 30, 0x03, match, 33, 17},
+        {&pub158_cut, 30, 0x03, match, 158, 9},
+        {&pub158_cut, 30, 0x1e, error_packet, 0, 0},  // trailing truncated attr -> not found
+    };
+    for (const auto& c : cases) {
+        const uint32_t n = static_cast<uint32_t>(c.pkt->size());
+        uint32_t ofs = 0, len = 0;
+        EXPECT_EQ(Find(c.pkt->data(), n, c.start, n, kNanFormat, c.type, &ofs, &len), c.expected);
+        const Seen s = RunJtlv(*c.pkt, static_cast<int32_t>(c.start), 0, 1, kNanFormat, c.type,
+                               /*limit_from_slot=*/true);
+        EXPECT_EQ(s.jumped, c.expected == match);
+        EXPECT_EQ(s.r0, c.expected == match ? c.ofs : c.start);
+        EXPECT_EQ(s.r1, c.expected == match ? c.len : n);
+    }
+
+    // ICMPv6 Router Advertisement option lookup (limit = 54 + ipv6_payload_len at offset 18).
+    const std::vector<uint8_t> ra = SampleRouterAdvertisementPacket();
+    auto ra_lookup = [](const std::vector<uint8_t>& pkt, uint8_t opt) {
+        return RunAndReadBack(Program().Data0().Ldh(1, 18).AddImm(1, 54).Li(0, 70)
+                                      .JtlvEq(kNdFormat, opt, "found")
+                                      .Stdw(0, kR0).Stdw(1, kR1).Drop(kFellThrough)
+                                      .Label("found").Stdw(0, kR0).Stdw(1, kR1).Drop(kJumped)
+                                      .Build(), pkt);
+    };
+    const Seen pio = ra_lookup(ra, 0x03);
+    EXPECT_TRUE(pio.jumped);
+    EXPECT_EQ(pio.r0, 88u);
+    EXPECT_EQ(pio.r1, 30u);
+    const Seen rdnss = ra_lookup(ra, 0x19);
+    EXPECT_TRUE(rdnss.jumped);
+    EXPECT_EQ(rdnss.r0, 120u);
+    EXPECT_EQ(rdnss.r1, 22u);
+    EXPECT_FALSE(ra_lookup(std::vector<uint8_t>(ra.begin(), ra.begin() + 69), 0x03).jumped);
+}
+
+TEST(ApfTlvOpcodeTest, ErrorsAndJumpWidths) {
+    // Reserved config bits (0, 6, 7) and LE without L2B abort with EXCEPTION.
+    for (const uint8_t cfg : {0x01, 0x04, 0x1c, 0x24, 0x3c, 0x40, 0x80, 0xc7}) {
+        const std::vector<uint8_t> prog = Start().JtlvNe(cfg, 0x03, "jumped")
+                .Drop(kFellThrough).Label("jumped").Drop(kJumped).Build();
+        EXPECT_EQ(Path(prog, kGoodNan), 0) << "config " << +cfg;
+    }
+
+    // Truncated instructions abort (checked with exact counters so even overshoots can't pass).
+    for (const std::pair<int, size_t> cut : {std::pair<int, size_t>{1, 1}, {1, 2}, {2, 3},
+                                             {4, 3}}) {
+        std::vector<uint8_t> prog = Start().Jtlv(1, kNanFormat, 0x05, "end", cut.first)
+                .Label("end").Build();
+        prog.resize(prog.size() - cut.second);
+        ExpectAbort(prog, kGoodNan);
+    }
+
+    // Complete last instruction (pc == program_len) jumps 1 byte past end (DROP), not EXCEPTION.
+    std::vector<uint8_t> last = Start().Build();
+    last.insert(last.end(), {0xaa, JTLVMATCH_EXT_OPCODE, 1, kNanFormat, 0x05});
+    EXPECT_EQ(RunProgram(last, kGoodNan).verdict, 0);
+
+    // 2- and 4-byte forward jump offsets (backward 4-byte jump is tested in LoopsNestedAndFormats).
+    for (const int width : {2, 4}) {
+        Program p = Start();
+        p.Jtlv(1, kNanFormat, 0x03, "far", width).Drop(kFellThrough);
+        for (int i = 0; i < 300; i++) p.Byte(0x01);
+        p.Label("far").Drop(kJumped);
+        EXPECT_EQ(Path(p.Build(), kGoodNan), kJumped) << width;
+    }
+}
+
+TEST(ApfTlvOpcodeTest, Disassembly) {
+    EXPECT_EQ(Disassemble({0xaa, 61, 0, 0x06, 0x03}),
+              "   0: jtlvne      r0, r1, PASS, config=0x06, type=0x03");
+    EXPECT_EQ(Disassemble({0xab, 61, 1, 0x00, 0xdd}),
+              "   0: jtlveq      r0, r1, DROP, config=0x00, type=0xdd");
+    EXPECT_EQ(Disassemble({0xaa, 61, 14, 0x06, 0x03}),
+              "   0: jtlvne      r0, r1, cnt_and_pass[cnt=7], config=0x06, type=0x03");
+    EXPECT_EQ(Disassemble({0xab, 61, 15, 0x38, 0x03}),
+              "   0: jtlveq      r0, r1, cnt_and_drop[cnt=7], config=0x38, type=0x03");
+    EXPECT_EQ(Disassemble({0xac, 0, 61, 0, 0, 0x06, 0x12}),
+              "   0: jtlvne      r0, r1, PASS, config=0x06, type=0x12");
+    EXPECT_EQ(Disassemble({0xaf, 0, 0, 0, 61, 0xff, 0xff, 0xff, 0xf5, 0x06, 0x03}),
+              "   0: jtlveq      r0, r1, 0, config=0x06, type=0x03");
+    EXPECT_EQ(Disassemble({0xaa, 61, 0, 0x06}),
+              "   0: jtlvne      r0, r1, PASS, config=0x06, type=0x00");
+
+    const std::vector<uint8_t> prog = Program()
+            .Data0().Ldh(1, 18).AddImm(1, 54).Li(0, 70)
+            .JtlvNe(kNdFormat, 0x03, "miss").Drop(kJumped)
+            .Label("miss").Drop(kFellThrough).Build();
+    EXPECT_EQ(DisassembleAll(prog),
+              "   0: data        0, \n"
+              "   1: ldh         r1, [18]\n"
+              "   3: add         r1, 54\n"
+              "   5: li          r0, 70\n"
+              "   7: jtlvne      r0, r1, 14, config=0x38, type=0x03\n"
+              "  12: drop        counter=11\n"
+              "  14: drop        counter=10");
 }
 
 }  // namespace apf

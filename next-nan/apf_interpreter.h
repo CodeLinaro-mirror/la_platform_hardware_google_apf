@@ -235,14 +235,38 @@ void apf_global_unlock(void);
  *
  * - if you have a u32 clock source counting milliseconds and cannot use 64-bit arithmetic:
  *     u32 milliseconds = current_millisecond_time_u32();
- *     u32 ticks = ((((((milliseconds << 4) / 5) << 2) / 5) << 2) / 5) << 3;
- *   or the less precise:
- *     u32 ticks = ((milliseconds << 4) / 125) << 7;
+ *     u32 ticks = (milliseconds / 125) * 2048 + (milliseconds % 125) * 2048 / 125;
+ *   or the faster, slightly less precise (single division, monotonic, within 47 ticks / <2.9 ms):
+ *     u32 ticks = (milliseconds << 4) + (milliseconds / 125) * 48;
+ *   The first formula matches the u64 milliseconds formula above exactly; both jump backward by
+ *   ~28 hours when milliseconds wraps (every ~49.7 days). To avoid that jump, extend the u32
+ *   clock to u64 by tracking wraps, or advance a saved (base_ms, base_ticks) pair by whole
+ *   125 ms = 2048 tick steps and convert the <125 ms remainder (must run at least once per
+ *   ~49.7 days; if called concurrently, guard mutable state with its own lock, never
+ *   apf_global_lock(), which may already be held).
  */
 uint32_t apf_get_time_in_ticks(void);
 
 /**
  * Called by the interpreter to schedule the next timer event.
+ *
+ * Called without the APF firmware global lock held, so that:
+ * - a slow call does not block other APF calls that need the lock.
+ * - it may take firmware locks that other threads hold while they call APF functions. But it
+ *   runs on the thread that called apf_write(), apf_disable(), apf_process_timer_event(),
+ *   apf_run_packet(), or apf_run_full_data_packet(), so it must not take a lock that this thread
+ *   already holds.
+ * It must not call any APF function: it should only schedule the next apf_process_timer_event()
+ * call.
+ *
+ * It may run on several threads at once, eg. when programs are installed on two interfaces at
+ * the same time, so a call with older values can arrive last. If that matters, treat the call
+ * only as a hint: from one serialized context (eg. a single work item), call
+ * apf_ticks_until_next_timer_event() and arm the timer it returns.
+ *
+ * The timer should not fire early: round up when converting ticks to your timer's units.
+ * If it fires early anyway (eg. the timer uses a different clock than apf_get_time_in_ticks()),
+ * apf_process_timer_event() runs nothing and arms the timer again for the remaining ticks.
  *
  * @param relative_ticks - number of ticks from now when the timer should fire.
  *                         0 means fire immediately (call apf_process_timer_event).
@@ -277,17 +301,16 @@ void apf_free_state(struct apf_fw_ctx* ctx, void* ptr, uint32_t size);
  * Allocates a buffer for the APF program to build a reply packet.
  *
  * Unless in a critical low memory state, the firmware must allow allocating at
- * least one 1514 byte buffer for every call to apf_run_packet() or
- * apf_run_full_data_packet(). The interpreter will have at most one active
- * allocation at any given time, and will always either transmit or deallocate
- * the buffer before apf_run_packet() or apf_run_full_data_packet() returns.
+ * least one 1514 byte buffer for every call to apf_run_packet(),
+ * apf_run_full_data_packet() or apf_process_timer_event(). The interpreter will
+ * have at most one active allocation at any given time, and will always either
+ * transmit or deallocate the buffer before that call returns.
  *
- * It is OK if the firmware decides to limit allocations to at most one per
- * apf_run_packet() / apf_run_full_data_packet() invocation. This allows the
- * firmware to delay transmitting the buffer until after the call has returned
- * (by keeping track of whether a buffer was allocated/deallocated/scheduled
- * for transmit) and may allow the use of a single statically allocated
- * 1514+ byte buffer.
+ * It is OK if the firmware decides to limit allocations to at most one per such
+ * call. This allows the firmware to delay transmitting the buffer until after
+ * the call has returned (by keeping track of whether a buffer was
+ * allocated/deallocated/scheduled for transmit) and may allow the use of a
+ * single statically allocated 1514+ byte buffer.
  *
  * The firmware MAY choose to allocate a larger buffer than requested, and
  * give the apf_interpreter a pointer to the middle of the buffer. This will
@@ -501,6 +524,9 @@ uint32_t apf_ieee80211_crc32(const uint8_t *buf, uint32_t len);
  */
 #define APF_TICKS_PER_SECOND_LOG2 14
 #define APF_TICKS_PER_SECOND (1 << APF_TICKS_PER_SECOND_LOG2)
+#define APF_TICKS_PER_MINUTE (60u * APF_TICKS_PER_SECOND)
+#define APF_TICKS_PER_HOUR   (60u * APF_TICKS_PER_MINUTE)
+#define APF_TICKS_PER_DAY    (24u * APF_TICKS_PER_HOUR)
 
 /**
  * This structure is returned via apf_get_info()
@@ -561,6 +587,8 @@ int apf_read(const struct apf_state *state, uint32_t offset, uint8_t *buf, uint3
  * Write from a buffer 'buf' of length 'length' into APF RAM (at an offset)
  * Firmware should not assign any meaning nor perform any validation of offset,
  * for example an offset of -1 is used to represent program installation.
+ * Installing a program also fires the interface's timer right away (via apf_set_timer()),
+ * so that the new program can arm its own timer.
  */
 int apf_write(struct apf_state *state, int32_t offset, const uint8_t *buf, uint32_t length);
 
@@ -603,6 +631,8 @@ uint32_t apf_ticks_until_next_timer_event(uint32_t *precision);
  * Possibly should be invoked as:
  *   while (apf_process_timer_event()) if_needed_do_tx_and_rx_flush();
  * Only the final call (which returns false) will arm the next timer via apf_set_timer().
+ * SETTIMER requires at least a 1 second delay (see apf.h), so this loop will not
+ * re-run the same interface unless the loop itself takes over 1 second.
  */
 bool apf_process_timer_event(void);
 
