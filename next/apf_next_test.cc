@@ -227,6 +227,26 @@ void EmitMemAlu(std::vector<uint8_t>& prog, uint32_t base_ext_op, uint32_t slot,
     }
 }
 
+// Emits a JTLVMATCH_EXT_OPCODE instruction with the specified jump polarity,
+// immediate length encoding (len_field: 1 = 1B, 2 = 2B, 3 = 4B), relative jump
+// offset, config byte, and TLV type byte.
+void EmitJtlvMatch(std::vector<uint8_t>& prog, bool jump_if_eq, uint32_t len_field,
+                   uint32_t jump_offs, uint8_t config, uint8_t type) {
+    prog.push_back(MakeOpcode(EXT_OPCODE, len_field, jump_if_eq ? 1u : 0u));
+    if (len_field == 1) {
+        prog.push_back(static_cast<uint8_t>(JTLVMATCH_EXT_OPCODE));
+        prog.push_back(static_cast<uint8_t>(jump_offs));
+    } else if (len_field == 2) {
+        PushBe16(prog, static_cast<uint16_t>(JTLVMATCH_EXT_OPCODE));
+        PushBe16(prog, static_cast<uint16_t>(jump_offs));
+    } else if (len_field == 3) {
+        PushBe32(prog, JTLVMATCH_EXT_OPCODE);
+        PushBe32(prog, jump_offs);
+    }
+    prog.push_back(config);
+    prog.push_back(type);
+}
+
 int RunProgram(const std::vector<uint8_t>& prog, std::vector<uint32_t>* ram_out = nullptr) {
     std::vector<uint32_t> ram(kRamLen / sizeof(uint32_t), 0);
     EXPECT_LE(prog.size(), kRamLen);
@@ -992,6 +1012,249 @@ TEST(ApfNextTest, EndToEndMemOpcodesTimerFlow) {
     EXPECT_EQ(ReadCounter(ram, 9), 1u);   // one packet run dropped
     EXPECT_EQ(ReadCounter(ram, 10), 0u);  // never fell through
     apf_session_destroy(state);
+}
+
+// Verifies 1-byte (5B total) JTLVMATCH disassembly for both polarities (jtlvne
+// and jtlveq), exact operand formatting, zero-padded lowercase hex output across
+// boundary/arbitrary config and type byte values, byte-count prefix, and PC
+// advancement.
+TEST(ApfNextTest, JtlvMatchDisassemblyOneByte) {
+    // R=0 (jtlvne) with single-hex-digit config and type values.
+    {
+        std::vector<uint8_t> prog;
+        EmitJtlvMatch(prog, /*jump_if_eq=*/false, /*len_field=*/1, /*jump_offs=*/10,
+                      /*config=*/0x01, /*type=*/0x0d);
+        prog.resize(20, 0);
+
+        uint32_t pc = 0;
+        const disas_ret ret =
+            apf_disassemble(prog.data(), static_cast<uint32_t>(prog.size()), &pc, true);
+        EXPECT_EQ(pc, 5u);
+        EXPECT_STREQ(ret.prefix, "(   5) ");
+        EXPECT_STREQ(ret.content, "   0: jtlvne      r0, r1, 15, config=0x01, type=0x0d");
+    }
+
+    // R=1 (jtlveq) with minimum (0x00) config and type values.
+    {
+        std::vector<uint8_t> prog;
+        EmitJtlvMatch(prog, /*jump_if_eq=*/true, /*len_field=*/1, /*jump_offs=*/4,
+                      /*config=*/0x00, /*type=*/0x00);
+        prog.resize(16, 0);
+
+        uint32_t pc = 0;
+        const disas_ret ret =
+            apf_disassemble(prog.data(), static_cast<uint32_t>(prog.size()), &pc, true);
+        EXPECT_EQ(pc, 5u);
+        EXPECT_STREQ(ret.prefix, "(   5) ");
+        EXPECT_STREQ(ret.content, "   0: jtlveq      r0, r1, 9, config=0x00, type=0x00");
+    }
+
+    // R=1 (jtlveq) with maximum (0xff) config (including reserved bits) and type values.
+    {
+        std::vector<uint8_t> prog;
+        EmitJtlvMatch(prog, /*jump_if_eq=*/true, /*len_field=*/1, /*jump_offs=*/2,
+                      /*config=*/0xff, /*type=*/0xff);
+        prog.resize(16, 0);
+
+        uint32_t pc = 0;
+        const disas_ret ret =
+            apf_disassemble(prog.data(), static_cast<uint32_t>(prog.size()), &pc, true);
+        EXPECT_EQ(pc, 5u);
+        EXPECT_STREQ(ret.prefix, "(   5) ");
+        EXPECT_STREQ(ret.content, "   0: jtlveq      r0, r1, 7, config=0xff, type=0xff");
+    }
+}
+
+// Verifies big-endian decoding and instruction-length accounting for 2-byte
+// (len_field=2, 7B) and 4-byte (len_field=3, 11B) JTLVMATCH encodings.
+TEST(ApfNextTest, JtlvMatchDisassemblyMultiByteOffsets) {
+    // 2-byte big-endian jump offset (0x0102 = 258) -> target = 7 + 258 = 265.
+    {
+        std::vector<uint8_t> prog;
+        EmitJtlvMatch(prog, /*jump_if_eq=*/false, /*len_field=*/2, /*jump_offs=*/0x0102u,
+                      /*config=*/0x03, /*type=*/0x10);
+        prog.resize(300, 0);
+
+        uint32_t pc = 0;
+        const disas_ret ret =
+            apf_disassemble(prog.data(), static_cast<uint32_t>(prog.size()), &pc, true);
+        EXPECT_EQ(pc, 7u);
+        EXPECT_STREQ(ret.prefix, "(   7) ");
+        EXPECT_STREQ(ret.content, "   0: jtlvne      r0, r1, 265, config=0x03, type=0x10");
+    }
+
+    // 4-byte big-endian jump offset (0x00010203 = 66051) -> target = 11 + 66051 = 66062.
+    {
+        std::vector<uint8_t> prog;
+        EmitJtlvMatch(prog, /*jump_if_eq=*/true, /*len_field=*/3, /*jump_offs=*/0x00010203u,
+                      /*config=*/0x04, /*type=*/0x20);
+        prog.resize(70000, 0);
+
+        uint32_t pc = 0;
+        const disas_ret ret =
+            apf_disassemble(prog.data(), static_cast<uint32_t>(prog.size()), &pc, true);
+        EXPECT_EQ(pc, 11u);
+        EXPECT_STREQ(ret.prefix, "(  11) ");
+        EXPECT_STREQ(ret.content, "   0: jtlveq      r0, r1, 66062, config=0x04, type=0x20");
+    }
+}
+
+// Verifies bounds safety when bytecode terminates prematurely at every operand
+// boundary inside JTLVMATCH: PC stops at program_len, prefix reports actual
+// consumed bytes, and missing trailing operands default to 0x00.
+TEST(ApfNextTest, JtlvMatchDisassemblyTruncated) {
+    // Truncated immediately after extended opcode (missing jump_offs, config, type).
+    {
+        const std::vector<uint8_t> prog = {
+            MakeOpcode(EXT_OPCODE, 1, 0),
+            static_cast<uint8_t>(JTLVMATCH_EXT_OPCODE),
+        };
+        uint32_t pc = 0;
+        const disas_ret ret =
+            apf_disassemble(prog.data(), static_cast<uint32_t>(prog.size()), &pc, true);
+        EXPECT_EQ(pc, prog.size());
+        EXPECT_STREQ(ret.prefix, "(   2) ");
+        EXPECT_STREQ(ret.content, "   0: jtlvne      r0, r1, PASS, config=0x00, type=0x00");
+    }
+
+    // Truncated mid-way through a 2-byte jump_offs (only 1 byte of jump_offs remains).
+    // Partial jump_offs == 5 yields target = 4 + 5 = 9 (ofs = 5 -> cnt_and_drop[cnt=2]).
+    {
+        const std::vector<uint8_t> prog = {
+            MakeOpcode(EXT_OPCODE, 2, 1),
+            0x00,
+            static_cast<uint8_t>(JTLVMATCH_EXT_OPCODE),
+            0x05,
+        };
+        uint32_t pc = 0;
+        const disas_ret ret =
+            apf_disassemble(prog.data(), static_cast<uint32_t>(prog.size()), &pc, true);
+        EXPECT_EQ(pc, prog.size());
+        EXPECT_STREQ(ret.prefix, "(   4) ");
+        EXPECT_STREQ(ret.content,
+                     "   0: jtlveq      r0, r1, cnt_and_drop[cnt=2], config=0x00, type=0x00");
+    }
+
+    // Truncated immediately after jump_offs (missing config and type).
+    // jump_offs == 1 yields target = 3 + 1 = 4 == program_len + 1 (DROP).
+    {
+        const std::vector<uint8_t> prog = {
+            MakeOpcode(EXT_OPCODE, 1, 0),
+            static_cast<uint8_t>(JTLVMATCH_EXT_OPCODE),
+            0x01,
+        };
+        uint32_t pc = 0;
+        const disas_ret ret =
+            apf_disassemble(prog.data(), static_cast<uint32_t>(prog.size()), &pc, true);
+        EXPECT_EQ(pc, prog.size());
+        EXPECT_STREQ(ret.prefix, "(   3) ");
+        EXPECT_STREQ(ret.content, "   0: jtlvne      r0, r1, DROP, config=0x00, type=0x00");
+    }
+
+    // Truncated immediately after config (missing type).
+    {
+        const std::vector<uint8_t> prog = {
+            MakeOpcode(EXT_OPCODE, 1, 0),
+            static_cast<uint8_t>(JTLVMATCH_EXT_OPCODE),
+            0x00,
+            0x07,
+        };
+        uint32_t pc = 0;
+        const disas_ret ret =
+            apf_disassemble(prog.data(), static_cast<uint32_t>(prog.size()), &pc, true);
+        EXPECT_EQ(pc, prog.size());
+        EXPECT_STREQ(ret.prefix, "(   4) ");
+        EXPECT_STREQ(ret.content, "   0: jtlvne      r0, r1, PASS, config=0x07, type=0x00");
+    }
+}
+
+// Verifies relative jump target resolution (zero offset, PASS, DROP,
+// cnt_and_pass, cnt_and_drop) as well as multi-instruction disassembly at
+// non-zero PCs with clean output buffer resets across consecutive calls.
+TEST(ApfNextTest, JtlvMatchDisassemblyTargetsAndStream) {
+    // Zero jump offset at the exact end of the program resolves to PASS.
+    {
+        std::vector<uint8_t> prog;
+        EmitJtlvMatch(prog, /*jump_if_eq=*/false, /*len_field=*/1, /*jump_offs=*/0,
+                      /*config=*/0x01, /*type=*/0x02);
+        uint32_t pc = 0;
+        const disas_ret ret =
+            apf_disassemble(prog.data(), static_cast<uint32_t>(prog.size()), &pc, true);
+        EXPECT_EQ(pc, 5u);
+        EXPECT_STREQ(ret.prefix, "(   5) ");
+        EXPECT_STREQ(ret.content, "   0: jtlvne      r0, r1, PASS, config=0x01, type=0x02");
+    }
+
+    // Relative target resolution against program_len = 10 (5B instruction + 5B tail):
+    // - jump_offs=0 -> 5 (next PC)
+    // - jump_offs=5 -> 10 (PASS)
+    // - jump_offs=6 -> 11 (DROP)
+    // - jump_offs=7 -> 12 (cnt_and_pass[cnt=1])
+    // - jump_offs=8 -> 13 (cnt_and_drop[cnt=1])
+    struct TargetCase {
+        uint32_t jump_offs;
+        const char* expected_target;
+    };
+    const TargetCase target_cases[] = {
+        {0u, "5"},
+        {5u, "PASS"},
+        {6u, "DROP"},
+        {7u, "cnt_and_pass[cnt=1]"},
+        {8u, "cnt_and_drop[cnt=1]"},
+    };
+    for (const auto& tc : target_cases) {
+        std::vector<uint8_t> prog;
+        EmitJtlvMatch(prog, /*jump_if_eq=*/false, /*len_field=*/1, tc.jump_offs,
+                      /*config=*/0x01, /*type=*/0x0d);
+        prog.resize(10, 0);
+
+        uint32_t pc = 0;
+        const disas_ret ret =
+            apf_disassemble(prog.data(), static_cast<uint32_t>(prog.size()), &pc, true);
+        EXPECT_EQ(pc, 5u);
+        EXPECT_STREQ(ret.prefix, "(   5) ");
+        EXPECT_EQ(std::string(ret.content),
+                  std::string("   0: jtlvne      r0, r1, ") + tc.expected_target +
+                      ", config=0x01, type=0x0d");
+    }
+
+    // Multi-instruction stream verifying non-zero PC formatting, post-instruction
+    // relative jump base (prev_pc + instr_len + jump_offs), PC alignment on the
+    // following opcode, and clean reset of prefix/content buffers between calls.
+    {
+        std::vector<uint8_t> prog;
+        EmitV6Prologue(prog);  // 0..3 (3 B)
+        // 3..8 (5 B), jump_offs=5 -> target = 8 + 5 = 13 (the drop instruction).
+        EmitJtlvMatch(prog, /*jump_if_eq=*/false, /*len_field=*/1, /*jump_offs=*/5,
+                      /*config=*/0x01, /*type=*/0x0d);
+        // 8..13 (5 B), jump_offs=1 -> target = 13 + 1 = 14 == program_len (PASS).
+        EmitJtlvMatch(prog, /*jump_if_eq=*/true, /*len_field=*/1, /*jump_offs=*/1,
+                      /*config=*/0x02, /*type=*/0x03);
+        EmitDrop(prog);  // 13..14 (1 B)
+
+        const uint32_t len = static_cast<uint32_t>(prog.size());
+        uint32_t pc = 0;
+
+        disas_ret ret = apf_disassemble(prog.data(), len, &pc, true);
+        EXPECT_EQ(pc, 3u);
+        EXPECT_STREQ(ret.prefix, "(   3) ");
+        EXPECT_STREQ(ret.content, "   0: data        0, ");
+
+        ret = apf_disassemble(prog.data(), len, &pc, true);
+        EXPECT_EQ(pc, 8u);
+        EXPECT_STREQ(ret.prefix, "(   5) ");
+        EXPECT_STREQ(ret.content, "   3: jtlvne      r0, r1, 13, config=0x01, type=0x0d");
+
+        ret = apf_disassemble(prog.data(), len, &pc, true);
+        EXPECT_EQ(pc, 13u);
+        EXPECT_STREQ(ret.prefix, "(   5) ");
+        EXPECT_STREQ(ret.content, "   8: jtlveq      r0, r1, PASS, config=0x02, type=0x03");
+
+        ret = apf_disassemble(prog.data(), len, &pc, true);
+        EXPECT_EQ(pc, 14u);
+        EXPECT_STREQ(ret.prefix, "(   1) ");
+        EXPECT_STREQ(ret.content, "  13: drop        ");
+    }
 }
 
 }  // namespace
