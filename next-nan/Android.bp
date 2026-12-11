@@ -19,6 +19,12 @@ package {
     default_applicable_licenses: ["hardware_google_apf_license"],
 }
 
+filegroup {
+    name: "apf_nan_test_fw_callbacks_srcs",
+    srcs: ["test_fw_callbacks.cc"],
+    visibility: ["//hardware/google/apf:__subpackages__"],
+}
+
 cc_test_host {
     name: "apf_nan_sda_test",
     defaults: [
@@ -26,7 +32,7 @@ cc_test_host {
     ],
     srcs: [
         "apf_sda_test.cc",
-        "test_fw_callbacks.cc",
+        ":apf_nan_test_fw_callbacks_srcs",
     ],
     static_libs: [
         "libapf_nan",
@@ -52,7 +58,7 @@ cc_test_host {
     ],
     srcs: [
         "apf_tlv_test.cc",
-        "test_fw_callbacks.cc",
+        ":apf_nan_test_fw_callbacks_srcs",
     ],
     static_libs: [
         "libapf_nan",

@@ -79,3 +79,47 @@ cc_test {
         unit_test: true,
     },
 }
+
+cc_test_host {
+    name: "apf_generator_e2e_test",
+    defaults: ["apf_generator_tidy_defaults"],
+    srcs: [
+        "apf_generator_e2e_test.cc",
+    ],
+    static_libs: [
+        "libapfgenerator",
+        "libapf",
+        "libapfdisassembler",
+    ],
+    header_libs: [
+        "apf_next_headers",
+    ],
+    sanitize: {
+        address: true,
+        undefined: true,
+    },
+    test_options: {
+        unit_test: true,
+    },
+}
+
+cc_test_host {
+    name: "apf_generator_nan_e2e_test",
+    defaults: ["apf_generator_tidy_defaults"],
+    srcs: [
+        "apf_generator_nan_e2e_test.cc",
+        ":apf_nan_test_fw_callbacks_srcs",
+    ],
+    static_libs: [
+        "libapfgenerator",
+        "libapf_nan",
+        "libapfdisassembler",
+    ],
+    sanitize: {
+        address: true,
+        undefined: true,
+    },
+    test_options: {
+        unit_test: true,
+    },
+}
